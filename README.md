@@ -2,7 +2,7 @@
 
 A parametric 3D CAD program in one HTML file, built to run on the weakest machine possible: a weak CPU, little RAM, no GPU and old hardware.
 
-![NanoCAD in the dark theme: a filleted plate with two holes](docs/screenshots/hero.png)
+![NanoCAD in the dark theme: a weld-neck pipe flange with eight bolt holes](docs/screenshots/hero.png)
 
 ## Features
 
@@ -17,19 +17,23 @@ Solid modeling uses OpenCascade through [replicad](https://replicad.xyz). The 3D
 
 ## Screenshots
 
-| Sketching | Extrude |
+| Spur gear | Electronics enclosure |
 | --- | --- |
-| ![Sketch with a rectangle and two circles](docs/screenshots/sketch.png) | ![Extrude preview with its panel](docs/screenshots/extrude.png) |
+| ![24-tooth spur gear with keyed hub and lightening holes](docs/screenshots/gear.png) | ![Shelled enclosure with vent slots and screw bosses](docs/screenshots/enclosure.png) |
+| 24 involute teeth, a keyed bore, a raised hub and rim, six lightening holes, and chamfers | Box with rounded corners, shelled to 2.5 mm walls, with 14 vent slots, four screw bosses and a filleted base |
 
-| Fillet | Finished part |
+| Editing a sketch | Editing a feature |
 | --- | --- |
-| ![Fillet on three edges](docs/screenshots/fillet.png) | ![Finished part](docs/screenshots/hero.png) |
+| ![The gear's sketch open for editing](docs/screenshots/sketch.png) | ![The flange's circular pattern panel](docs/screenshots/pattern.png) |
+| The gear's profile open in sketch mode | The flange's bolt holes: one cut, repeated eight times by a circular pattern |
+
+The flange at the top is a revolved profile, a bolt hole repeated by a circular pattern, a raised-face groove, a fillet and chamfers. All three parts are in [`examples/`](examples). To open one, drop it on the window or use **File → Open**.
 
 ### Other themes
 
 | Light | Original |
 | --- | --- |
-| ![Light theme](docs/screenshots/hero-light.png) | ![Original theme](docs/screenshots/hero-original.png) |
+| ![Gear in the light theme](docs/screenshots/gear-light.png) | ![Enclosure in the original theme](docs/screenshots/enclosure-original.png) |
 
 ## Running it
 

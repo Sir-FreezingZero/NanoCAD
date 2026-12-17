@@ -1,0 +1,432 @@
+{
+ "format": "nanocad",
+ "version": 2,
+ "units": "mm",
+ "doc": {
+  "name": "Pipe flange",
+  "feats": [
+   {
+    "id": "f1",
+    "type": "sketch",
+    "name": "Sketch1",
+    "plane": "XZ",
+    "data": {
+     "seq": 22,
+     "pts": [
+      {
+       "id": "O",
+       "x": 0,
+       "y": 0,
+       "fixed": true
+      },
+      {
+       "id": "p1",
+       "x": 12,
+       "y": 0
+      },
+      {
+       "id": "p2",
+       "x": 50,
+       "y": 0
+      },
+      {
+       "id": "p3",
+       "x": 50,
+       "y": 10
+      },
+      {
+       "id": "p4",
+       "x": 26,
+       "y": 10
+      },
+      {
+       "id": "p5",
+       "x": 21,
+       "y": 18
+      },
+      {
+       "id": "p6",
+       "x": 19,
+       "y": 38
+      },
+      {
+       "id": "p7",
+       "x": 21,
+       "y": 40
+      },
+      {
+       "id": "p8",
+       "x": 21,
+       "y": 46
+      },
+      {
+       "id": "p9",
+       "x": 12,
+       "y": 46
+      },
+      {
+       "id": "p19",
+       "x": 0,
+       "y": -6
+      },
+      {
+       "id": "p20",
+       "x": 0,
+       "y": 52
+      }
+     ],
+     "ents": [
+      {
+       "type": "line",
+       "a": "p1",
+       "b": "p2",
+       "cons": false,
+       "id": "l10"
+      },
+      {
+       "type": "line",
+       "a": "p2",
+       "b": "p3",
+       "cons": false,
+       "id": "l11"
+      },
+      {
+       "type": "line",
+       "a": "p3",
+       "b": "p4",
+       "cons": false,
+       "id": "l12"
+      },
+      {
+       "type": "line",
+       "a": "p4",
+       "b": "p5",
+       "cons": false,
+       "id": "l13"
+      },
+      {
+       "type": "line",
+       "a": "p5",
+       "b": "p6",
+       "cons": false,
+       "id": "l14"
+      },
+      {
+       "type": "line",
+       "a": "p6",
+       "b": "p7",
+       "cons": false,
+       "id": "l15"
+      },
+      {
+       "type": "line",
+       "a": "p7",
+       "b": "p8",
+       "cons": false,
+       "id": "l16"
+      },
+      {
+       "type": "line",
+       "a": "p8",
+       "b": "p9",
+       "cons": false,
+       "id": "l17"
+      },
+      {
+       "type": "line",
+       "a": "p9",
+       "b": "p1",
+       "cons": false,
+       "id": "l18"
+      },
+      {
+       "type": "line",
+       "a": "p19",
+       "b": "p20",
+       "cons": true,
+       "id": "l21"
+      }
+     ],
+     "cons": [
+      {
+       "type": "v",
+       "refs": [
+        "l21"
+       ],
+       "id": "k22"
+      }
+     ]
+    },
+    "hidden": true
+   },
+   {
+    "id": "f2",
+    "type": "revolve",
+    "name": "Revolve1",
+    "sketch": "f1",
+    "pts": [
+     {
+      "x": 30,
+      "y": 5
+     }
+    ],
+    "axis": {
+     "k": "line",
+     "ent": "l21"
+    },
+    "angle": 360,
+    "side": "one",
+    "angle2": 360,
+    "flip": false,
+    "op": "new",
+    "target": "auto"
+   },
+   {
+    "id": "f3",
+    "type": "sketch",
+    "name": "Sketch2",
+    "plane": "XY",
+    "data": {
+     "seq": 2,
+     "pts": [
+      {
+       "id": "O",
+       "x": 0,
+       "y": 0,
+       "fixed": true
+      },
+      {
+       "id": "p1",
+       "x": 38,
+       "y": 0
+      }
+     ],
+     "ents": [
+      {
+       "type": "circle",
+       "c": "p1",
+       "r": 4.5,
+       "cons": false,
+       "id": "c2"
+      }
+     ],
+     "cons": []
+    },
+    "hidden": true
+   },
+   {
+    "id": "f4",
+    "type": "extrude",
+    "name": "Extrude1",
+    "start": "profile",
+    "off": 0,
+    "sketch": "f3",
+    "pts": [
+     {
+      "x": 38,
+      "y": 0
+     }
+    ],
+    "len": 10,
+    "len2": 10,
+    "side": "allb",
+    "vtx": null,
+    "flip": false,
+    "op": "cut",
+    "target": "auto"
+   },
+   {
+    "id": "f5",
+    "type": "patternc",
+    "name": "Circ Pattern1",
+    "ot": "feats",
+    "feats": [
+     "f4"
+    ],
+    "axis": "z",
+    "n": 8,
+    "angle": 360,
+    "target": "auto"
+   },
+   {
+    "id": "f6",
+    "type": "sketch",
+    "name": "Sketch3",
+    "plane": "XY",
+    "data": {
+     "seq": 4,
+     "pts": [
+      {
+       "id": "O",
+       "x": 0,
+       "y": 0,
+       "fixed": true
+      },
+      {
+       "id": "p1",
+       "x": 0,
+       "y": 0
+      },
+      {
+       "id": "p3",
+       "x": 0,
+       "y": 0
+      }
+     ],
+     "ents": [
+      {
+       "type": "circle",
+       "c": "p1",
+       "r": 31,
+       "cons": false,
+       "id": "c2"
+      },
+      {
+       "type": "circle",
+       "c": "p3",
+       "r": 29,
+       "cons": false,
+       "id": "c4"
+      }
+     ],
+     "cons": []
+    },
+    "hidden": true
+   },
+   {
+    "id": "f7",
+    "type": "extrude",
+    "name": "Extrude2",
+    "start": "offset",
+    "off": 10,
+    "sketch": "f6",
+    "pts": [
+     {
+      "x": 30,
+      "y": 0
+     }
+    ],
+    "len": 1,
+    "len2": 1,
+    "side": "one",
+    "vtx": null,
+    "flip": true,
+    "op": "cut",
+    "target": "auto"
+   },
+   {
+    "id": "f8",
+    "type": "fillet",
+    "name": "Fillet1",
+    "edges": [
+     {
+      "body": "Bf2",
+      "a": [
+       26,
+       0,
+       10
+      ],
+      "b": [
+       26,
+       0,
+       10
+      ],
+      "m": [
+       -26,
+       0,
+       10
+      ],
+      "t": "CIRCLE",
+      "box": [
+       [
+        -50,
+        -50,
+        0
+       ],
+       [
+        50,
+        50,
+        46
+       ]
+      ]
+     }
+    ],
+    "r": 3,
+    "chain": true
+   },
+   {
+    "id": "f9",
+    "type": "chamfer",
+    "name": "Chamfer1",
+    "edges": [
+     {
+      "body": "Bf2",
+      "a": [
+       50,
+       0,
+       10
+      ],
+      "b": [
+       50,
+       0,
+       10
+      ],
+      "m": [
+       -50,
+       0,
+       10
+      ],
+      "t": "CIRCLE",
+      "box": [
+       [
+        -50,
+        -50,
+        0
+       ],
+       [
+        50,
+        50,
+        46
+       ]
+      ]
+     },
+     {
+      "body": "Bf2",
+      "a": [
+       50,
+       0,
+       0
+      ],
+      "b": [
+       50,
+       0,
+       0
+      ],
+      "m": [
+       -50,
+       0,
+       0
+      ],
+      "t": "CIRCLE",
+      "box": [
+       [
+        -50,
+        -50,
+        0
+       ],
+       [
+        50,
+        50,
+        46
+       ]
+      ]
+     }
+    ],
+    "d": 1.5,
+    "chain": true
+   }
+  ],
+  "roll": null,
+  "seq": 9
+ }
+}
