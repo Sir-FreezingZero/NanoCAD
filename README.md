@@ -1,8 +1,35 @@
 # NanoCAD
 
-A parametric 3D CAD program in one HTML file, built to run on the weakest machine possible: a weak CPU, little RAM, no GPU and old hardware.
+**A full parametric 3D CAD program in a single 601 KB HTML file, built for the weakest computer you have.**
+
+NanoCAD needs no GPU, no install and no account. It does nothing while you're not using it. If a machine can open a modern browser, it can model real parts.
 
 ![NanoCAD in the dark theme: a weld-neck pipe flange with eight bolt holes](docs/screenshots/hero.png)
+
+## Small and light
+
+| | |
+| --- | --- |
+| **The whole program** | One file, `index.html`: **601 KB**, or **183 KB** gzipped. There's a hard cap of 1 MB. |
+| **Install and build steps** | None. Open the file in a browser. |
+| **CPU when idle** | **About zero.** Nothing redraws until you move the mouse, press a key or the model changes. Idle for 30 seconds with a part open, it used less than a second of CPU time in total. |
+| **GPU** | **Not needed.** Every screenshot here was made on a machine with no GPU, with the 3D view drawn entirely in software. |
+| **Memory** | About **6 MB** of JavaScript heap for the interface with the flange above loaded. |
+| **Responsiveness** | The geometry kernel runs in a background worker, so the interface stays responsive while solids rebuild. |
+
+How it stays light:
+
+- The 3D view redraws only when something changes. With no input, the animation loop stops completely.
+- Dragging redraws at most once per screen frame, however many mouse events arrive.
+- Hover highlighting is checked about 30 times a second, not on every mouse movement.
+- Sketch profile detection skips pairs of curves whose bounding boxes don't overlap, instead of testing every pair.
+- Every feature has to justify the bytes it adds to the file.
+
+### What the size doesn't include
+
+The 601 KB is NanoCAD itself. Solids are built by [OpenCascade](https://dev.opencascade.org) through [replicad](https://replicad.xyz), an industrial geometry kernel that is downloaded once, about 4.7 MB compressed. The 3D view uses [three.js](https://threejs.org), about 0.26 MB compressed. Both can be stored next to the file so NanoCAD runs fully offline (see [Running it](#running-it)). If the kernel isn't available, sketching still works.
+
+The browser tab as a whole, including OpenCascade's working memory, used about 300 MB with the flange loaded. That was measured in Chrome with the 3D view drawn in software. Most of it is the kernel and the browser itself, not NanoCAD.
 
 ## Features
 
@@ -12,8 +39,6 @@ A parametric 3D CAD program in one HTML file, built to run on the weakest machin
 - **Inspect:** measure, and mass properties.
 - **Files:** save and open `.nano` projects, and export to STEP, STL or 3MF.
 - **Themes:** dark, light, original and neon.
-
-Solid modeling uses OpenCascade through [replicad](https://replicad.xyz). The 3D view uses [three.js](https://threejs.org).
 
 ## Screenshots
 
