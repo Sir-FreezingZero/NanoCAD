@@ -2846,14 +2846,14 @@ function profileFaces(bodies, sigs) {
 	const out = [];
 	for (const bid of new Set(sigs.map(x => x.body))) {
 		const b = bodies.find(x => x.id === bid);
-		if (!b) throw new Error('Body of a revolved face is missing');
+		if (!b) throw new Error('Body of a picked face is missing');
 		const mine = sigs.filter(x => x.body === bid),
 			cs = matchFaces(b.shape, mine),
 			tol = 1e-5 * bboxDiag(b.shape) + 1e-7;
 		for (const c of cs) {
 			const fc = b.shape.faces.find(x => dist3(toArray(x.center), c) < tol);
 			if (!fc) throw new Error('Face reference lost or ambiguous after an earlier change - re-pick faces');
-			if (fc.geomType !== 'PLANE') throw new Error('Only flat faces can be revolved');
+			if (fc.geomType !== 'PLANE') throw new Error('Only flat faces can be used as profiles');
 			out.push(fc);
 		}
 	}
@@ -2865,14 +2865,37 @@ const faceSolids = new Map();
 // are before it; a feature mirror or pattern copies it without)
 function featureSolid(f, bodies) {
 	if (f.kind === 'extrude') {
-		const B = basisOf(f),
-			sg = f.flip ? -1 : 1,
-			dir = mul3(B.n, sg);
-		const v = dir.map(x => x * f.len);
-		// off: Start offset, along the sketch normal whichever way the extrude goes
-		const tool = toolFromRegions(regions3(f, f.start * sg + (f.off || 0)), face =>
-			replicad.basicFaceExtrusion(face, new replicad.Vector(v))
-		);
+		const sg = f.flip ? -1 : 1,
+			faces = f.faces || [];
+		let tool = null;
+		if (f.regions.length) {
+			const dir = mul3(basisOf(f).n, sg);
+			const v = dir.map(x => x * f.len);
+			// off: Start offset, along the sketch normal whichever way the extrude goes
+			tool = toolFromRegions(regions3(f, f.start * sg + (f.off || 0)), face =>
+				replicad.basicFaceExtrusion(face, new replicad.Vector(v))
+			);
+		}
+		// flat faces of bodies as profiles (push / pull): each goes along its own outward normal (Flip: inward),
+		// found again on the bodies as they are before this feature. A feature mirror / pattern made later
+		// copies the solid kept here.
+		if (faces.length) {
+			if (!bodies) {
+				const kept = faceSolids.get(f.id);
+				if (!kept) throw new Error('Extruded faces not found');
+				return kept.clone();
+			}
+			for (const fc of profileFaces(bodies, faces)) {
+				const n = mul3(toArray(fc.normalAt()), sg),
+					sh = f.start + (f.off || 0) * sg,
+					// shape transforms replace their receiver, so the moved face is a clone
+					base = sh ? fc.clone().translate(mul3(n, sh)) : fc,
+					part = replicad.basicFaceExtrusion(base, new replicad.Vector(mul3(n, f.len)));
+				tool = tool ? tool.fuse(part) : part;
+			}
+			faceSolids.get(f.id)?.delete();
+			faceSolids.set(f.id, tool.clone());
+		}
 		if (!tool) throw new Error('No profile');
 		return tool;
 	} else if (f.kind === 'revolve') {
@@ -6797,16 +6820,22 @@ function resolveSpec(f, list) {
 	const plain = p => [p.x, p.y, p.z];
 	if (f.type === 'revolve') return revolveSpec(f, list);
 	if (f.type === 'extrude' || f.type === 'sweep') {
-		const skf = list.find(x => x.id === f.sketch && x.type === 'sketch');
-		if (!f.pts.length) throw new Error('No profiles selected');
-		if (!skf) throw new Error('Sketch missing');
-		planeOk(skf, list);
-		const regs = regionsOf(skf);
-		const rs = f.pts.map(p => regionAt(regs, p));
-		if (rs.some(r => !r)) throw new Error('Profile lost - re-select');
-		const regions = rs.map(r => ({ outer: segCV(r.outer), holes: r.holes.map(segCV) }));
-		const pl = skf.id,
+		// an extrude may take flat faces of bodies instead of (or as well as) sketch profiles
+		const faces = (f.type === 'extrude' && f.faces) || [];
+		let regions = [],
+			pl = null,
+			basis = null;
+		if (f.pts.length) {
+			const skf = list.find(x => x.id === f.sketch && x.type === 'sketch');
+			if (!skf) throw new Error('Sketch missing');
+			planeOk(skf, list);
+			const regs = regionsOf(skf);
+			const rs = f.pts.map(p => regionAt(regs, p));
+			if (rs.some(r => !r)) throw new Error('Profile lost - re-select');
+			regions = rs.map(r => ({ outer: segCV(r.outer), holes: r.holes.map(segCV) }));
+			pl = skf.id;
 			basis = basisArr(skBasis(skf));
+		} else if (!faces.length) throw new Error('No profiles selected');
 		if (f.type === 'sweep') {
 			if (!f.path) throw new Error('Pick a path curve of a sketch');
 			return {
@@ -6841,6 +6870,7 @@ function resolveSpec(f, list) {
 				regions,
 				pl,
 				basis,
+				faces,
 				start,
 				off: f.start === 'offset' ? +f.off || 0 : 0,
 				len: L,
@@ -7050,7 +7080,7 @@ function makeSpecs() {
 	// or an extrude measuring "up to next" / "through all" (which must not measure itself)
 	const wantsPick = f =>
 		['fillet', 'chamfer', 'shell', 'mirror', 'hole'].includes(f.type) ||
-		(f.type === 'extrude' && ['next', 'all', 'allb', 'vertex'].includes(f.side));
+		(f.type === 'extrude' && (['next', 'all', 'allb', 'vertex'].includes(f.side) || f.faces?.length > 0));
 	for (const f of list) {
 		if (f.sup) continue;
 		// a construction plane on a face follows the face, like a face sketch
@@ -13389,16 +13419,22 @@ function profileTool(def) {
 					const s = featById(f.sketch);
 					if (s) s.hidden = true;
 				},
-				profilesHTML(active = !this.f.pts.length) {
+				profilesHTML(active = !this.f.pts.length && !this.f.faces?.length) {
 					const f = this.f,
-						nm = f.sketch ? featById(f.sketch)?.name || '?' : null;
+						nm = f.sketch ? featById(f.sketch)?.name || '?' : null,
+						faces = this.takesFaces ? f.faces || [] : [];
 					return ui.sec(
 						'Profiles',
 						ui.box(
-							f.pts.map((_, i) => `${nm} · profile ${i + 1}`),
+							[
+								...f.pts.map((_, i) => `${nm} · profile ${i + 1}`),
+								...faces.map(x => `Face of ${bodyById(x.body, true)?.name || bodyById(x.body)?.name || 'a body'}`)
+							],
 							nm
-								? `${escapeHtml(nm)}: click its profiles`
-								: 'Click a sketch in the model tree or in the workspace',
+								? `${escapeHtml(nm)}: click its profiles${this.takesFaces ? ', or flat faces' : ''}`
+								: this.takesFaces
+								  ? 'Click a sketch, its profiles, or flat faces of a body'
+								  : 'Click a sketch in the model tree or in the workspace',
 							active
 						)
 					);
@@ -13414,8 +13450,9 @@ profileTool({
 	label: 'Extrude',
 	icon: ICONS.extrude,
 	key: 'e',
-	hintText: 'Extrude: click a sketch (model tree or view) or its profiles, then type a distance',
+	hintText: 'Extrude: click a sketch (model tree or view), its profiles or flat faces of a body, then type a distance',
 	mainField: 'len',
+	takesFaces: true, // flat faces of bodies are profiles too (push / pull), as in Revolve
 	fields: { len: 'len', len2: 'len', side: 'str', start: 'str', off: 'off', flip: 'bool', op: 'str', target: 'str' },
 	make() {
 		return {
@@ -13426,6 +13463,7 @@ profileTool({
 			name: nextName('extrude'),
 			sketch: null,
 			pts: [],
+			faces: [], // flat faces of bodies (stored references, as Revolve's)
 			len: 10,
 			len2: 10,
 			side: 'one',
@@ -13445,22 +13483,64 @@ profileTool({
 			return pickModel({ pick: true, filters: { vertex: true, edge: false, face: false, body: false }, planes: false, sketch: false });
 		}
 		showSnap3(null);
-		return pickRegions();
+		// sketch profiles and curves first; then flat faces of the bodies before this feature
+		const it = pickRegions();
+		if (it && (it.k === 'region' || it.k === 'skent')) return it;
+		return facePicking.pick();
+	},
+	prefill(f) {
+		profilePrefill.call(this, f);
+		// flat faces selected before the tool started
+		for (const x of app.sel) {
+			const b = x.k === 'face' && bodyById(x.body);
+			if (b?.data.faces[x.fi]?.t === 'PLANE') f.faces.push(faceSigOf(b, x.fi));
+		}
 	},
 	onPick(it) {
+		const f = this.f;
 		if (it.k === 'vtx') {
-			this.f.vtx = { body: it.body, p: it.p };
+			f.vtx = { body: it.body, p: it.p };
+			return;
+		}
+		// a flat face: added, or dropped when it is already picked
+		if (it.k === 'face') {
+			const b = bodyById(it.body, true),
+				fc = b?.data.faces[it.fi];
+			if (!fc) return;
+			if (fc.t !== 'PLANE') return hint('Only flat faces can be extruded');
+			f.faces ||= [];
+			const i = f.faces.findIndex(x => x.body === it.body && sigNear(x.c, fc.c));
+			i >= 0 ? f.faces.splice(i, 1) : f.faces.push(faceSigOf(b, it.fi));
 			return;
 		}
 		profilePick(this, it);
 	},
+	// × in the Profiles list: its sketch profiles come first, then the faces
+	remove(i) {
+		const n = this.f.pts.length;
+		i < n ? this.f.pts.splice(i, 1) : this.f.faces.splice(i - n, 1);
+	},
+	extraHi() {
+		return [...this.profileHi(), ...(this.f.faces || []).map(faceHi).filter(Boolean)];
+	},
+	// where the extrude starts and which way it goes: the first sketch profile, else the first face
+	// (its outward normal), moved by the Start offset
+	base() {
+		const f = this.f,
+			c = regionCentroid3(f);
+		if (c) return { w: c.w, n: c.B.n.clone() };
+		const fc = f.faces?.[0];
+		if (!fc) return null;
+		const n = vec3(...fc.n).normalize();
+		return { w: vec3(...fc.c).addScaledVector(n, f.start === 'offset' ? +f.off || 0 : 0), n };
+	},
 	// resolve the distance implied by the extent mode (up-to-vertex / next / through all)
 	applyExtent() {
 		const f = this.f;
-		if (!f || !f.pts.length || (f.side === 'vertex' && !f.vtx)) return;
-		const c = regionCentroid3(f);
+		if (!f || (f.side === 'vertex' && !f.vtx)) return;
+		const c = this.base();
 		if (!c) return;
-		const n = c.B.n.clone().multiplyScalar(f.flip ? -1 : 1);
+		const n = c.n.multiplyScalar(f.flip ? -1 : 1);
 		if (f.side === 'vertex') {
 			const d = new THREE.Vector3(...f.vtx.p).sub(c.w).dot(n);
 			if (d > 0.05) f.len = d;
@@ -13500,11 +13580,17 @@ profileTool({
 	mkHandles() {
 		const f = this.f;
 		if (!f) return setHandles([]);
-		if (['next', 'vertex', 'all', 'allb'].includes(f.side)) this.applyExtent();
-		const c = regionCentroid3(f);
+		if (['next', 'vertex', 'all', 'allb'].includes(f.side)) {
+			// the build for this change went out before the distance was measured: when the measure moves
+			// it (the earlier bodies were already at hand), build again with it
+			const old = f.len;
+			this.applyExtent();
+			if (Math.abs(f.len - old) > 1e-9) requestBuild();
+		}
+		const c = this.base();
 		// through-all needs no drag arrow: the distance is resolved from the scene
 		if (!c || f.side === 'all' || f.side === 'allb') return setHandles([]);
-		const n = c.B.n.clone().multiplyScalar(f.flip ? -1 : 1);
+		const n = c.n.multiplyScalar(f.flip ? -1 : 1);
 		const hs = [];
 		if (f.side === 'sym')
 			hs.push({
@@ -13584,7 +13670,7 @@ profileTool({
 		return this.panelOf(h + ui.chk('flip', 'Flip', f.flip) + opHTML(f));
 	},
 	validate(f) {
-		if (!f.pts.length) return 'Select at least one profile';
+		if (!f.pts.length && !f.faces?.length) return 'Select at least one profile or flat face';
 		if (f.side === 'vertex' && !f.vtx) return 'Pick a vertex to extrude up to';
 		return null;
 	}
