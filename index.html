@@ -8757,9 +8757,12 @@ function renderGlyphs(P, E) {
 			const p = P.get(id);
 			return p ? { x: p.x, y: p.y } : null;
 		}
+		// a curve with a missing point gets no marker rather than stopping the whole redraw
+		if (entPts(e).some(id => !P.get(id))) return null;
 		if (e.type === 'line') return vmul(vadd(P.get(e.a), P.get(e.b)), 0.5);
 		if (e.type === 'pt') return P.get(e.p);
 		if (e.type === 'ellipse') return pointOn(curveOf(e, P), TAU / 8);
+		if (e.type === 'spline') return pointOn(curveOf(e, P), 0.5);
 		const c = P.get(e.c),
 			r = e.type === 'circle' ? e.r : vdist(P.get(e.a), c);
 		if (e.type === 'arc') {
