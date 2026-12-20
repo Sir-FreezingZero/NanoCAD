@@ -2418,7 +2418,7 @@ body {
    circle / ellipse diameters, arc radius and angle, polygon radius, slot length and width) — Enter places
    it with dimensions. Snapped points join every shape the same way.
    The Select filters and Snap buttons work in every tool (snaps also apply to points picked on bodies:
-   hole spots, measuring, up to vertex); constraints show only while sketching.
+   hole spots, measuring, up to object); constraints show only while sketching.
    Constraints (bar at the bottom): select the items and click the constraint, or click the constraint first
    and then the items. Points can be curve ends, centres, a line's middle (the small target at its centre)
    or a body corner / edge middle / circle centre.
@@ -7759,7 +7759,7 @@ function blockedHint(kinds) {
 		hint(`${kinds.map(k => FILTER_NAMES[k]).join(' / ')} selection is off — turn it on in the Select bar`);
 }
 // 3D point snapping on bodies (outside sketches, wherever a point is picked on a body: hole spots,
-// measuring, up to vertex): vertices (Point snap), straight-edge middles (Mid) and round-edge centres
+// measuring, up to object): vertices (Point snap), straight-edge middles (Mid) and round-edge centres
 // (Center) within 10 px of the mouse, not hidden behind a face. pick: the bodies before the feature being
 // edited. Returns { p: [x, y, z], kind: 'vtx' | 'mid' | 'cen', body: { body, ei, k } } or null.
 let snap3Mark = null;
@@ -13445,6 +13445,85 @@ function profileTool(def) {
 	);
 }
 
+// Up to object: what an extrude ends at, kept as plain world geometry: a point (vertex, edge middle,
+// arc / circle centre, sketch point, spot on a curved face), a polyline (edge, sketch curve) or a plane
+// (flat face, origin or construction plane, a sketch's plane). Older files keep { body, p }: a point.
+function extentTarget(it) {
+	if (!it) return null;
+	const arr = v => toArray3(v);
+	if (it.k === 'vtx')
+		return { k: 'pt', p: it.p, label: { mid: 'Edge midpoint', cen: 'Centre' }[it.snap] || 'Vertex' };
+	if (it.k === 'edge') {
+		const P = bodyById(it.body, true)?.edges[it.ei]?.P;
+		if (!P) return null;
+		// at most 65 points kept: enough to find the nearest spot on a curve
+		const step = Math.max(1, Math.ceil((P.length - 1) / 64)),
+			Q = P.filter((_, i) => i % step === 0 || i === P.length - 1);
+		return { k: 'line', P: Q.map(arr), label: 'Edge' };
+	}
+	if (it.k === 'face') {
+		const fc = bodyById(it.body, true)?.data.faces[it.fi];
+		if (!fc) return null;
+		if (fc.t === 'PLANE') return { k: 'plane', p: fc.c, n: fc.n, label: 'Face' };
+		return { k: 'pt', p: it.p, label: 'Point on a face' };
+	}
+	if (it.k === 'plane') {
+		const B = plBasis(it.plane);
+		return {
+			k: 'plane',
+			p: arr(B.o),
+			n: arr(B.n),
+			label: PLANE_AXES[it.plane] ? `${it.plane} plane` : B.name || 'Plane'
+		};
+	}
+	if (it.k === 'region') {
+		const skf = featById(it.sk);
+		if (!skf) return null;
+		const B = skBasis(skf);
+		return { k: 'plane', p: arr(B.o), n: arr(B.n), label: `${skf.name} plane` };
+	}
+	if (it.k === 'skent') {
+		// the curve's points as drawn
+		let P = null;
+		gSketches.children.forEach(g =>
+			g.children.forEach(l => {
+				if (!P && l.userData.ent === it.ent && l.userData.sk === it.sk)
+					P = l.userData.pts.map(q => q.clone().applyMatrix4(g.matrix));
+			})
+		);
+		if (!P?.length) return { k: 'pt', p: arr(it.w), label: 'Sketch point' };
+		if (P.length === 1) return { k: 'pt', p: arr(P[0]), label: 'Sketch point' };
+		return { k: 'line', P: P.map(arr), label: 'Sketch curve' };
+	}
+	return null;
+}
+// distance along the extrude direction n (unit) from w to the target; null when a plane runs along n
+function extentDistance(t, w, n) {
+	if (t.k === 'plane') {
+		const N = vec3(...t.n).normalize(),
+			dn = n.dot(N);
+		if (Math.abs(dn) < 1e-6) return null;
+		// where the extrude axis meets the plane
+		return vec3(...t.p).sub(w).dot(N) / dn;
+	}
+	if (t.k === 'line') {
+		// the spot of the curve nearest the extrude axis (a line through w along n, both ways)
+		const axis = new THREE.Ray(w.clone().addScaledVector(n, -1e6), n),
+			q = vec3(),
+			best = vec3();
+		let bd = Infinity;
+		for (let i = 0; i + 1 < t.P.length; i++) {
+			const d = axis.distanceSqToSegment(vec3(...t.P[i]), vec3(...t.P[i + 1]), undefined, q);
+			if (d < bd) {
+				bd = d;
+				best.copy(q);
+			}
+		}
+		if (t.P.length === 1) best.set(...t.P[0]);
+		return best.sub(w).dot(n);
+	}
+	return vec3(...t.p).sub(w).dot(n);
+}
 profileTool({
 	name: 'extrude',
 	label: 'Extrude',
@@ -13474,13 +13553,14 @@ profileTool({
 		};
 	},
 	pick() {
-		// up-to-vertex mode picks body vertices instead of profiles
+		// up-to-object mode picks what the extrude ends at instead of profiles: on the bodies before this
+		// extrude, vertices, edge middles and arc / circle centres (snaps) first, then edges, faces,
+		// sketch points and curves, and planes
 		if (this.f?.side === 'vertex') {
-			// on the bodies before this extrude; edge middles and centres snap too
 			const sn = snap3(true);
 			showSnap3(sn);
 			if (sn) return { k: 'vtx', body: sn.body.body, p: sn.p, snap: sn.kind };
-			return pickModel({ pick: true, filters: { vertex: true, edge: false, face: false, body: false }, planes: false, sketch: false });
+			return pickModel({ pick: true, filters: { vertex: true, edge: true, face: true, body: false } });
 		}
 		showSnap3(null);
 		// sketch profiles and curves first; then flat faces of the bodies before this feature
@@ -13498,8 +13578,10 @@ profileTool({
 	},
 	onPick(it) {
 		const f = this.f;
-		if (it.k === 'vtx') {
-			f.vtx = { body: it.body, p: it.p };
+		if (f.side === 'vertex') {
+			const t = extentTarget(it);
+			if (t) f.vtx = t;
+			else hint('Pick a vertex, edge, face, plane or sketch item to extrude up to');
 			return;
 		}
 		// a flat face: added, or dropped when it is already picked
@@ -13534,7 +13616,7 @@ profileTool({
 		const n = vec3(...fc.n).normalize();
 		return { w: vec3(...fc.c).addScaledVector(n, f.start === 'offset' ? +f.off || 0 : 0), n };
 	},
-	// resolve the distance implied by the extent mode (up-to-vertex / next / through all)
+	// resolve the distance implied by the extent mode (up-to-object / next / through all)
 	applyExtent() {
 		const f = this.f;
 		if (!f || (f.side === 'vertex' && !f.vtx)) return;
@@ -13542,9 +13624,10 @@ profileTool({
 		if (!c) return;
 		const n = c.n.multiplyScalar(f.flip ? -1 : 1);
 		if (f.side === 'vertex') {
-			const d = new THREE.Vector3(...f.vtx.p).sub(c.w).dot(n);
-			if (d > 0.05) f.len = d;
-			else hint('Vertex is behind the profile - flip the direction');
+			const d = extentDistance(f.vtx, c.w, n);
+			if (d == null) hint('That plane is parallel to the extrude direction - pick another object');
+			else if (d > 0.05) f.len = d;
+			else hint('The object is behind the profile - flip the direction');
 		} else {
 			// measure against the bodies as they were before this extrude (the kernel's pick set),
 			// never the displayed result, which already contains this extrude; until that set
@@ -13641,7 +13724,7 @@ profileTool({
 					['sym', 'Symmetric'],
 					['two', 'Two sides'],
 					['next', 'Up to next'],
-					['vertex', 'Up to vertex'],
+					['vertex', 'Up to object'],
 					['all', 'Through all'],
 					['allb', 'Through all, both ways']
 				],
@@ -13656,8 +13739,12 @@ profileTool({
 		} else if (f.side === 'one') h += ui.num('len', 'Distance', fmtIn(f.len));
 		else if (f.side === 'vertex')
 			h += ui.sec(
-				'Vertex',
-				ui.box(f.vtx ? ['Vertex picked'] : [], 'Click a vertex on a body', !f.vtx)
+				'Up to',
+				ui.box(
+					f.vtx ? [f.vtx.label || 'Vertex'] : [],
+					'Click a vertex, edge, face, plane, sketch point or arc centre',
+					!f.vtx
+				)
 			);
 		else
 			h += ui.note(
@@ -13671,7 +13758,7 @@ profileTool({
 	},
 	validate(f) {
 		if (!f.pts.length && !f.faces?.length) return 'Select at least one profile or flat face';
-		if (f.side === 'vertex' && !f.vtx) return 'Pick a vertex to extrude up to';
+		if (f.side === 'vertex' && !f.vtx) return 'Pick an object to extrude up to';
 		return null;
 	}
 });
@@ -16784,7 +16871,7 @@ function markDocDot() {
 				`<button data-filter="${k}" aria-pressed="${!!app.filters[k]}" class="${app.filters[k] ? 'active' : ''}" title="Allow picking ${t}">${l}</button>`
 		)
 		.join('');
-	// snaps apply to sketch drawing and to points picked on bodies (hole spots, measuring, up to vertex)
+	// snaps apply to sketch drawing and to points picked on bodies (hole spots, measuring, up to object)
 	const sl = {
 		end: ['Point', 'line ends, points and body vertices'],
 		mid: ['Mid', 'line and straight-edge midpoints'],
