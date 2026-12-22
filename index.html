@@ -3015,6 +3015,49 @@ function copyFeats(bodies, f, xfs, warn) {
 	}
 	if (missed) warn.note = `${missed} cut cop${missed === 1 ? 'y' : 'ies'} removed no material`;
 }
+// STEP files of the document (key → text) and their parts once read (key → { solids, extra }); reading is the
+// slow step, so it is done once per file
+let stepFiles = {};
+const stepParts = new Map();
+const freeParts = key => {
+	stepParts.get(key)?.solids.forEach(s => s.delete());
+	stepParts.delete(key);
+};
+// solids of a STEP file, each placed as in its assembly, in mm (OpenCascade converts the file's units).
+// A file with only surfaces gives them as one part; extra: surfaces lying beside the solids, left out
+function readStep(key, text) {
+	if (stepParts.has(key)) return stepParts.get(key);
+	if (!text) throw new Error('STEP data missing');
+	const oc = replicad.getOC(),
+		reader = new oc.STEPControl_Reader_1(),
+		progress = new oc.Message_ProgressRange_1();
+	let shape = null;
+	try {
+		oc.FS.writeFile('/in.step', text);
+		reader.ReadFile('/in.step');
+		reader.TransferRoots(progress);
+		const one = reader.OneShape();
+		if (!one.IsNull()) shape = replicad.cast(one);
+	} catch (e) {
+		if (isFatal(e)) throw e;
+	} finally {
+		oc.FS.unlink('/in.step');
+		reader.delete();
+		progress.delete();
+	}
+	if (isEmpty(shape)) throw new Error('No solids or surfaces could be read from this STEP file');
+	const count = s => [...replicad.iterTopo(s.wrapped, 'face')].length;
+	let solids = [...replicad.iterTopo(shape.wrapped, 'solid')].map(s => replicad.cast(s)),
+		extra = false;
+	if (solids.length) {
+		extra = count(shape) > solids.reduce((n, s) => n + count(s), 0);
+		shape.delete();
+	} else solids = [shape];
+	const parts = { solids, extra };
+	stepParts.set(key, parts);
+	return parts;
+}
+
 // build one feature onto the bodies; returns a warning, if any (a reference that was found again
 // after an earlier change is no news: only one that is lost gives an error)
 function applyFeature(bodies, f) {
@@ -3042,6 +3085,17 @@ function applyFeature(bodies, f) {
 			d = dot3(sub3(c, B.o), B.n);
 		planes[f.id] = { ...B, o: add3(B.o, mul3(B.n, d)) };
 		return refWarn;
+	} else if (f.kind === 'import') {
+		const { solids, extra } = readStep(f.file, stepFiles[f.file]);
+		solids.forEach((s, i) =>
+			bodies.push({
+				id: 'B' + f.id + (i ? '_' + i : ''),
+				name: f.name + (solids.length > 1 ? ' ' + (i + 1) : ''),
+				shape: s.clone(),
+				ver: ++shapeVer
+			})
+		);
+		if (extra) warn.note = 'The STEP file also holds loose surfaces, which were left out';
 	} else if (['extrude', 'revolve', 'sweep', 'loft'].includes(f.kind)) {
 		warn.note = combine(bodies, featureSolid(f, bodies), f);
 	} else if (f.kind === 'fillet' || f.kind === 'chamfer') {
@@ -3298,6 +3352,11 @@ const CHECK = 4;
 function build(msg) {
 	const { feats, pickIndex, have, havePick } = msg;
 	meshQ = msg.meshQ || 1;
+	// sent only when another document is open: parts of files it doesn't use are freed
+	if (msg.files) {
+		stepFiles = msg.files;
+		for (const k of [...stepParts.keys()]) if (!stepFiles[k]) freeParts(k);
+	}
 	// cache key of step i = every feature up to and including i; reuse the unchanged prefix
 	const keys = [];
 	let key = '';
@@ -3392,6 +3451,7 @@ onmessage = async ev => {
 	try {
 		if (msg.type === 'build') build(msg);
 		else if (msg.type === 'step') await exportSTEP(msg);
+		else if (msg.type === 'readstep') postMessage({ type: 'parts', id: msg.id, n: readStep(msg.key, msg.text).solids.length });
 	} catch (e) {
 		postMessage({
 			type: isFatal(e) ? 'crashed' : 'error',
@@ -3422,7 +3482,9 @@ loadKernel();
  *
  * DOCUMENT DATA (this is also the .nano file format, so these names are kept short and stable)
  *   app.doc     { name, feats: [feature], roll: history marker (null = end), seq: id counter }
+ *               files?: { key: STEP text } — opened STEP files, kept out of undo (they never change)
  *   feature     { id, type, name, sup?: suppressed, ... }
+ *     import    { file: key in doc.files } — the solids of a STEP file, one body each
  *     sketch    { plane: 'XY' | 'XZ' | 'YZ' | 'FACE', basis?, face?, data: sketch data, hidden }
  *     extrude   { sketch: id, pts: [point inside each picked profile], len, len2, side: 'one'|'sym'|'two'|
  *                 'next'|'vertex'|'all'|'allb' (through all, both ways), start: 'profile'|'offset', off,
@@ -6580,7 +6642,8 @@ const FEAT_ICONS = {
 	patternl: 'patternL',
 	patternc: 'patternC',
 	hole: 'hole',
-	cplane: 'cplane'
+	cplane: 'cplane',
+	import: 'import'
 };
 // feature lookups: by id, and its index in the history
 const featById = id => app.doc.feats.find(f => f.id === id);
@@ -6977,6 +7040,7 @@ function resolveSpec(f, list) {
 			target: f.target
 		};
 	}
+	if (f.type === 'import') return { kind: 'import', id: f.id, file: f.file, name: f.name };
 	if (f.type === 'fillet') return { kind: 'fillet', id: f.id, edges: f.edges, r: +f.r };
 	if (f.type === 'chamfer') return { kind: 'chamfer', id: f.id, edges: f.edges, r: +f.d };
 	if (f.type === 'shell') return { kind: 'shell', id: f.id, faces: f.faces, t: f.out ? -f.t : +f.t };
@@ -7183,7 +7247,7 @@ function restartKernel(reason) {
 	const K = app.kernel;
 	K.w?.terminate();
 	Object.values(K.cb).forEach(cb => cb('Kernel restarted'));
-	Object.assign(K, { cb: {}, ready: false, busy: false, want: true });
+	Object.assign(K, { cb: {}, ready: false, busy: false, want: true, files: null });
 	setBusy(false);
 	// the new kernel numbers bodies from scratch: forget what we hold so nothing is mistaken for unchanged
 	[...app.built.bodies, ...(app.built.pick || [])].forEach(b => (b.key = null));
@@ -7230,10 +7294,10 @@ function onKernel(m) {
 		applyBuild(m);
 		pumpKernel();
 		if (!K.busy) setBusy(false);
-	} else if (m.type === 'step') {
+	} else if (m.type === 'step' || m.type === 'parts') {
 		const cb = K.cb[m.id];
 		delete K.cb[m.id];
-		cb && cb(null, m.buf);
+		cb && cb(null, m.buf || m.n);
 	} else if (m.type === 'error') {
 		const cb = K.cb[m.id];
 		delete K.cb[m.id];
@@ -7247,6 +7311,7 @@ function onKernel(m) {
 	}
 }
 let requestSeq = 0;
+const NO_FILES = {};
 // ask for a rebuild; requests made while one is running are merged
 function requestBuild() {
 	app.kernel.want = true;
@@ -7268,7 +7333,12 @@ function pumpKernel() {
 	setBusy(true);
 	// bodies already on screen (display, and pick bodies while editing a fillet / chamfer / shell)
 	const keys = list => Object.fromEntries((list || []).map(b => [b.id, b.key]));
+	// STEP texts can be megabytes: they go only when the kernel doesn't have this document's
+	const files = app.doc.files || NO_FILES,
+		newFiles = K.files !== files;
+	K.files = files;
 	K.w.postMessage({
+		...(newFiles ? { files } : {}),
 		type: 'build',
 		id: ++requestSeq,
 		feats: sp.feats,
@@ -7457,6 +7527,12 @@ function applyBuild(m) {
 	renderTree();
 	app.tool?.onBuilt?.();
 	if (app.tool?.isFeature) app.tool.renderPanel?.();
+	// a document just opened (want: this build was still the previous document's)
+	if (app.opening && !app.kernel.want) {
+		hint(app.opening);
+		app.opening = null;
+		fitAll(VIEWS[app.openView].clone());
+	}
 }
 // the solid of the feature being edited, see-through over the model: green where it adds
 // material, red where it cuts, amber for intersect (like Fusion's preview)
@@ -9965,6 +10041,7 @@ const ICONS = {
 	revolve: '<path d="M12 2.5v19" stroke-dasharray="2 2.4"/><ellipse cx="12" cy="12" rx="8.5" ry="4"/><path d="M9.5 13.5l2.5 2.5-2.5 2.5"/>',
 	fillet: '<path d="M4 20V10a6 6 0 0 1 6-6h10"/>',
 	chamfer: '<path d="M4 20V12.5L12.5 4H20"/>',
+	import: '<path d="M12 4v11 M8 11l4 4 4-4 M5 14v6h14v-6"/>',
 	shell: '<path d="M3.5 5v15.5h17V5"/><path d="M7.5 5v11.5h9V5"/><path d="M3.5 5h4M16.5 5h4"/>',
 	measure: '<path d="M3.5 16.5l13-13 4 4-13 13z"/><path d="M7.5 12.5l2 2M10.5 9.5l2 2M13.5 6.5l2 2"/>',
 	props: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="7.6" r=".7" fill="currentColor"/><path d="M10.6 10.8H12v5.9M10.3 16.7h3.4"/>',
@@ -16161,6 +16238,7 @@ function editFeature(id) {
 	const f = featById(id);
 	if (!f) return;
 	if (app.mode === 'sketch') finishSketch();
+	if (f.type === 'import') return hint(`${f.name} comes from a STEP file: it has no settings to edit`);
 	if (f.type === 'sketch') enterSketch(f, false);
 	// the tool that makes this type of feature (a 3D mirror is not the sketch Mirror tool)
 	else setTool({ mirror: 'mirror3' }[f.type] || f.type, id);
@@ -17095,7 +17173,11 @@ function readNano(txt) {
 		throw new Error('File contains unknown features');
 	const ids = new Set();
 	for (const f of d.doc.feats) {
-		const problem = ids.has(f.id) ? 'duplicate id' : featureProblem(f);
+		const problem = ids.has(f.id)
+			? 'duplicate id'
+			: f.type === 'import' && typeof d.doc.files?.[f.file] !== 'string'
+			  ? 'STEP data missing'
+			  : featureProblem(f);
 		if (problem) throw new Error(`File is damaged: ${f.name || f.id} (${problem})`);
 		ids.add(f.id);
 	}
@@ -17216,6 +17298,9 @@ async function saveFile() {
 		units: app.units,
 		doc: { name: app.doc.name, feats: app.doc.feats, roll: app.doc.roll, seq: app.doc.seq }
 	};
+	// STEP files still used by a feature are saved with it
+	const used = Object.entries(app.doc.files || {}).filter(([k]) => app.doc.feats.some(f => f.file === k));
+	if (used.length) data.doc.files = Object.fromEntries(used);
 	const edits = app.edits; // an edit made while the save dialog is open keeps the model unsaved
 	if (!(await download(safeName() + '.nano', JSON.stringify(data), 'application/json'))) return;
 	if (app.edits === edits) {
@@ -17225,26 +17310,50 @@ async function saveFile() {
 	}
 	hint('Saved ' + safeName() + '.nano');
 }
-// open a .nano file: from the Open dialog, or dropped on the page
+// open a .nano or STEP file: from the Open dialog, or dropped on the page
 function openFile() {
 	const inp = document.createElement('input');
 	inp.type = 'file';
-	inp.accept = '.nano,.json';
+	inp.accept = '.nano,.json,.step,.stp';
 	inp.onchange = () => openFileObj(inp.files[0]);
 	inp.click();
 }
 function openFileObj(file) {
 	if (!file) return;
-	if (!/\.(nano|json)$/i.test(file.name)) return hint(`${file.name}: only .nano files can be opened`);
-	if (file.size > 50 * 1024 * 1024) return hint('File too large');
+	const step = /\.(step|stp)$/i.test(file.name);
+	if (!step && !/\.(nano|json)$/i.test(file.name))
+		return hint(`${file.name}: only .nano and STEP files can be opened`);
+	// a .nano holding the largest STEP file is a little larger than it
+	if (file.size > (step ? 50 : 60) * 1024 * 1024) return hint('File too large');
+	if (step) return openStep(file);
 	file.text().then(txt => {
 		try {
 			openText(txt, file.name);
-			hint('Opened ' + file.name);
 		} catch (e) {
 			hint(e.message);
 		}
 	});
+}
+// open a STEP file as a new document. The kernel reads it first, so a file it can't read leaves the model as it is
+async function openStep(file) {
+	if (!app.kernel.ready) return hint('STEP files need the geometry kernel, which has not loaded');
+	hint(`Opening ${file.name}…`);
+	setBusy(true);
+	try {
+		const text = await file.text();
+		if (!text.trimStart().startsWith('ISO-10303-21')) throw new Error('not a STEP file');
+		const key = Date.now().toString(36) + Math.random().toString(36).slice(2, 8), // unlike any other document's
+			name = file.name.replace(/\.\w+$/, ''),
+			n = await kernelCall({ type: 'readstep', key, text });
+		openDoc(
+			{ name, feats: [{ id: 'f1', type: 'import', name, file: key }], roll: null, seq: 1, files: { [key]: text } },
+			null,
+			`Opened ${file.name}: ${n} ${n === 1 ? 'body' : 'bodies'}`
+		);
+	} catch (e) {
+		hint(`${file.name}: ${friendlyKernelErr(e.message)}`);
+	}
+	if (!app.kernel.busy) setBusy(false);
 }
 // files dragged onto the page: the drop box shows while they are over it, and a drop opens the first one.
 // Only drags carrying files count (not a history icon being moved). enter / leave fire for every element
@@ -17278,9 +17387,23 @@ function openFileObj(file) {
 		openFileObj(e.dataTransfer.files[0]);
 	});
 }
-// open .nano text as the document; on any problem the current document is kept and an error thrown
+// open .nano text as the document
 function openText(txt, fileName = 'Untitled') {
-	const d = readNano(txt);
+	const { doc, units } = readNano(txt);
+	openDoc(
+		{
+			name: String(doc.name || fileName.replace(/\.\w+$/, '')),
+			feats: doc.feats,
+			roll: doc.roll ?? null,
+			seq: doc.seq || 1000,
+			files: doc.files
+		},
+		units,
+		'Opened ' + fileName
+	);
+}
+// show a document, then the message msg; on any problem the current one is kept and an error thrown
+function openDoc(doc, units, msg) {
 	if (app.mode === 'sketch') exitSketchCommon();
 	app.edit = null;
 	setHandles([]);
@@ -17305,25 +17428,22 @@ function openText(txt, fileName = 'Untitled') {
 		docChanged();
 		flushRefresh(); // draw now, so a problem shows up here and not later
 	};
+	// the old bodies go now: a large model takes a while to build, and they would pass for it
+	app.built.bodies = reuseBodies(app.built.bodies, [], false, gBodies);
 	try {
-		use(
-			{
-				name: String(d.doc.name || fileName.replace(/\.\w+$/, '')),
-				feats: d.doc.feats,
-				roll: d.doc.roll ?? null,
-				seq: d.doc.seq || 1000
-			},
-			d.units,
-			[],
-			[],
-			false,
-			[]
-		);
+		use(doc, units, [], [], false, []);
 	} catch (e) {
 		use(before.doc, before.units, before.undo, before.redo, before.dirty, before.hidden);
 		throw new Error(`Couldn't open the file (${e.message}); your model is unchanged`);
 	}
-	setTimeout(() => fitAll(VIEWS[app.openView].clone()), 400);
+	// opened once the bodies are there (applyBuild); without the kernel there are only sketches to show
+	if (app.kernel.ready) {
+		app.opening = msg;
+		hint('Building the model…');
+	} else {
+		hint(msg);
+		setTimeout(() => fitAll(VIEWS[app.openView].clone()), 400);
+	}
 }
 // export visible bodies as STEP, STL or 3MF
 async function exportFile(kind) {

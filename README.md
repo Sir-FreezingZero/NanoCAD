@@ -37,7 +37,7 @@ The browser tab as a whole, including OpenCascade's working memory, used about 3
 - **Constraints:** coincident, horizontal, vertical, parallel, perpendicular, collinear, tangent, equal, midpoint, symmetric, concentric and fix, all driven by a built-in solver.
 - **Features:** extrude, revolve, sweep, loft, hole, fillet, chamfer, shell, mirror, linear and circular patterns, and offset planes. There's a history timeline you can roll back.
 - **Inspect:** measure, and mass properties.
-- **Files:** save and open `.nano` projects, and export to STEP, STL or 3MF.
+- **Files:** save and open `.nano` projects, open STEP files (`.step`, `.stp`), and export to STEP, STL or 3MF.
 - **Themes:** dark, light, original and neon.
 
 ## Screenshots
