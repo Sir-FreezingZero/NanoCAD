@@ -2074,7 +2074,7 @@ body {
   line-height: 1.5;
   color: var(--text);
 }
-/* a file dragged over the page: dashed box over everything, "Drop file to open" in the middle */
+/* a file dragged over the page: dashed box over everything, what a drop does in the middle */
 #drop-zone {
 	position: fixed;
 	inset: 0;
@@ -2110,7 +2110,7 @@ body {
 <body>
 <div id="drop-zone" hidden>
  <svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z M14 3v4h4 M12 10v7 M9 14l3 3 3-3" /></svg>
- <div>Drop file to open</div>
+ <div>Drop to import STEP or open .nano</div>
 </div>
 <div class="app">
  <div class="appbar">
@@ -2118,6 +2118,7 @@ body {
   <div class="menu"><button class="menu-btn" aria-haspopup="true" aria-expanded="false">File</button><div class="menu-list dropdown surface" hidden>
    <button class="menu-item" data-act="new"><svg class="mi-ic" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z M14 3v4h4 M12 11v6 M9 14h6"/></svg>New</button>
    <button class="menu-item" data-act="open"><svg class="mi-ic" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg>Open… <kbd>Ctrl+O</kbd></button>
+   <button class="menu-item" data-act="import" title="Adds the file's bodies to this model"><svg class="mi-ic" viewBox="0 0 24 24"><path d="M12 4v11 M8 11l4 4 4-4 M5 14v6h14v-6"/></svg>Import STEP…</button>
    <button class="menu-item" data-act="save"><svg class="mi-ic" viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z M8 4v5h7V4 M8 20v-6h8v6"/></svg>Save .nano <kbd>Ctrl+S</kbd></button>
    <div class="menu-sep"></div>
    <div class="menu-hd">Export</div>
@@ -7527,11 +7528,12 @@ function applyBuild(m) {
 	renderTree();
 	app.tool?.onBuilt?.();
 	if (app.tool?.isFeature) app.tool.renderPanel?.();
-	// a document just opened (want: this build was still the previous document's)
+	// a file just opened or imported, { msg, dir: direction to look from (none: as now) }; want: this build was
+	// asked for before it
 	if (app.opening && !app.kernel.want) {
-		hint(app.opening);
+		hint(app.opening.msg);
+		fitAll(app.opening.dir?.clone());
 		app.opening = null;
-		fitAll(VIEWS[app.openView].clone());
 	}
 }
 // the solid of the feature being edited, see-through over the model: green where it adds
@@ -13649,9 +13651,14 @@ profileTool({
 		profilePrefill.call(this, f);
 		// flat faces selected before the tool started
 		for (const x of app.sel) {
-			const b = x.k === 'face' && bodyById(x.body);
+			const b = x.k === 'face' ? bodyById(x.body) : null;
 			if (b?.data.faces[x.fi]?.t === 'PLANE') f.faces.push(faceSigOf(b, x.fi));
 		}
+		this.joinOwn(f);
+	},
+	// a join from the first face picked goes to that face's own body, not to the last one
+	joinOwn(f) {
+		if (f.op === 'join' && f.faces.length === 1 && (f.target || 'auto') === 'auto') f.target = f.faces[0].body;
 	},
 	onPick(it) {
 		const f = this.f;
@@ -13670,6 +13677,7 @@ profileTool({
 			f.faces ||= [];
 			const i = f.faces.findIndex(x => x.body === it.body && sigNear(x.c, fc.c));
 			i >= 0 ? f.faces.splice(i, 1) : f.faces.push(faceSigOf(b, it.fi));
+			this.joinOwn(f);
 			return;
 		}
 		profilePick(this, it);
@@ -13881,7 +13889,7 @@ profileTool({
 		profilePrefill.call(this, f);
 		// flat faces selected before the tool started
 		for (const x of app.sel) {
-			const b = x.k === 'face' && bodyById(x.body);
+			const b = x.k === 'face' ? bodyById(x.body) : null;
 			if (b?.data.faces[x.fi]?.t === 'PLANE') f.faces.push(faceSigOf(b, x.fi));
 		}
 	},
@@ -16570,7 +16578,7 @@ const ACTIONS = {
 		);
 	},
 	new: () => {
-		if (app.dirty && !ask.ok) return ask('Discard the current model?', ACTIONS.new);
+		if (unsaved() && !ask.ok) return ask('Discard the current model?', ACTIONS.new);
 		if (app.mode === 'sketch') exitSketchCommon();
 		app.edit = null;
 		setHandles([]);
@@ -16586,6 +16594,7 @@ const ACTIONS = {
 		hint('New document');
 	},
 	open: () => openFile(),
+	import: () => pickFile('.step,.stp', importStep),
 	save: () => saveFile(),
 	step: () => exportFile('step'),
 	stl: () => exportFile('stl'),
@@ -16688,6 +16697,8 @@ function ask(msg, fn) {
 		m.hidden = true;
 	};
 }
+// changes that replacing the model would lose, those in an unfinished sketch included
+const unsaved = () => app.dirty || app.sk?.undo.length > 0;
 // delete key: selected sketch items or feature
 function deleteSel() {
 	if (app.mode === 'sketch') return skDeleteSel();
@@ -16999,6 +17010,7 @@ function markDocDot() {
 		...[
 			['New', 'new'],
 			['Open', 'open'],
+			['Import STEP', 'import'],
 			['Save', 'save'],
 			['Export STEP', 'step'],
 			['Export STL', 'stl'],
@@ -17299,7 +17311,7 @@ async function saveFile() {
 		doc: { name: app.doc.name, feats: app.doc.feats, roll: app.doc.roll, seq: app.doc.seq }
 	};
 	// STEP files still used by a feature are saved with it
-	const used = Object.entries(app.doc.files || {}).filter(([k]) => app.doc.feats.some(f => f.file === k));
+	const used = stepFilesUsed();
 	if (used.length) data.doc.files = Object.fromEntries(used);
 	const edits = app.edits; // an edit made while the save dialog is open keeps the model unsaved
 	if (!(await download(safeName() + '.nano', JSON.stringify(data), 'application/json'))) return;
@@ -17312,10 +17324,14 @@ async function saveFile() {
 }
 // open a .nano or STEP file: from the Open dialog, or dropped on the page
 function openFile() {
+	pickFile('.nano,.json,.step,.stp', openFileObj);
+}
+// the browser's file dialog; use(file) gets the file picked
+function pickFile(accept, use) {
 	const inp = document.createElement('input');
 	inp.type = 'file';
-	inp.accept = '.nano,.json,.step,.stp';
-	inp.onchange = () => openFileObj(inp.files[0]);
+	inp.accept = accept;
+	inp.onchange = () => inp.files[0] && use(inp.files[0]);
 	inp.click();
 }
 function openFileObj(file) {
@@ -17323,9 +17339,11 @@ function openFileObj(file) {
 	const step = /\.(step|stp)$/i.test(file.name);
 	if (!step && !/\.(nano|json)$/i.test(file.name))
 		return hint(`${file.name}: only .nano and STEP files can be opened`);
-	// a .nano holding the largest STEP file is a little larger than it
-	if (file.size > (step ? 50 : 60) * 1024 * 1024) return hint('File too large');
+	if (unsaved() && !ask.ok)
+		return ask(`Discard the current model and open ${file.name}?`, () => openFileObj(file));
 	if (step) return openStep(file);
+	// a .nano holding STEP_MAX of STEP files is a little larger than that
+	if (file.size > STEP_MAX * 1.2) return hint('File too large');
 	file.text().then(txt => {
 		try {
 			openText(txt, file.name);
@@ -17334,28 +17352,57 @@ function openFileObj(file) {
 		}
 	});
 }
-// open a STEP file as a new document. The kernel reads it first, so a file it can't read leaves the model as it is
-async function openStep(file) {
+const STEP_MAX = 50 * 1024 * 1024; // bytes of STEP files one document may hold
+// Read a STEP file, then use({ key, text, name, count }), count: 'n bodies'. The kernel reads it first, so a file
+// it can't read leaves the model as it is
+async function readStepFile(file, verb, use) {
+	if (!/\.(step|stp)$/i.test(file.name)) return hint(`${file.name}: not a STEP file`);
+	if (file.size > STEP_MAX) return hint('File too large');
 	if (!app.kernel.ready) return hint('STEP files need the geometry kernel, which has not loaded');
-	hint(`Opening ${file.name}…`);
+	hint(`${verb} ${file.name}…`);
 	setBusy(true);
 	try {
 		const text = await file.text();
 		if (!text.trimStart().startsWith('ISO-10303-21')) throw new Error('not a STEP file');
 		const key = Date.now().toString(36) + Math.random().toString(36).slice(2, 8), // unlike any other document's
-			name = file.name.replace(/\.\w+$/, ''),
 			n = await kernelCall({ type: 'readstep', key, text });
-		openDoc(
-			{ name, feats: [{ id: 'f1', type: 'import', name, file: key }], roll: null, seq: 1, files: { [key]: text } },
-			null,
-			`Opened ${file.name}: ${n} ${n === 1 ? 'body' : 'bodies'}`
-		);
+		use({ key, text, name: file.name.replace(/\.\w+$/, ''), count: `${n} ${n === 1 ? 'body' : 'bodies'}` });
 	} catch (e) {
 		hint(`${file.name}: ${friendlyKernelErr(e.message)}`);
 	}
 	if (!app.kernel.busy) setBusy(false);
 }
-// files dragged onto the page: the drop box shows while they are over it, and a drop opens the first one.
+// open a STEP file as a new document
+const openStep = file =>
+	readStepFile(file, 'Opening', ({ key, text, name, count }) =>
+		openDoc(
+			{ name, feats: [{ id: 'f1', type: 'import', name, file: key }], roll: null, seq: 1, files: { [key]: text } },
+			null,
+			`Opened ${file.name}: ${count}`
+		)
+	);
+// add a STEP file's bodies to the current model, as a step at the history marker
+const importStep = file =>
+	readStepFile(file, 'Importing', ({ key, text, name, count }) => {
+		const held = stepFilesUsed().reduce((n, [, t]) => n + t.length, 0);
+		if (held + text.length > STEP_MAX) throw new Error('this model already holds too much STEP data');
+		if (app.mode === 'sketch') finishSketch();
+		cancelTool();
+		pushUndo();
+		// a second import of the same file gets a name of its own
+		let nm = name;
+		for (let i = 2; app.doc.feats.some(f => f.name === nm); i++) nm = `${name} (${i})`;
+		app.doc.files = { ...app.doc.files, [key]: text }; // a new object: the kernel is sent it (pumpKernel)
+		app.doc.feats.splice(rollEnd(), 0, { id: newFeatureId(), type: 'import', name: nm, file: key });
+		if (app.doc.roll != null) app.doc.roll++;
+		app.opening = { msg: `Imported ${file.name}: ${count}` };
+		hint('Building the model…');
+		docChanged();
+	});
+// the document's STEP files a feature still uses: [[key, text]]
+const stepFilesUsed = () =>
+	Object.entries(app.doc.files || {}).filter(([k]) => app.doc.feats.some(f => f.file === k));
+// files dragged onto the page: the drop box shows while they are over it, and a drop takes the first one.
 // Only drags carrying files count (not a history icon being moved). enter / leave fire for every element
 // crossed, so a counter tells when the drag has really left the page.
 {
@@ -17384,7 +17431,10 @@ async function openStep(file) {
 		if (!hasFiles(e)) return;
 		e.preventDefault();
 		show(false);
-		openFileObj(e.dataTransfer.files[0]);
+		const file = e.dataTransfer.files[0];
+		// a STEP file joins the model there is; anything else (or one dropped on an empty document) is opened
+		if (/\.(step|stp)$/i.test(file?.name) && (app.doc.feats.length || app.mode === 'sketch')) importStep(file);
+		else openFileObj(file);
 	});
 }
 // open .nano text as the document
@@ -17438,7 +17488,7 @@ function openDoc(doc, units, msg) {
 	}
 	// opened once the bodies are there (applyBuild); without the kernel there are only sketches to show
 	if (app.kernel.ready) {
-		app.opening = msg;
+		app.opening = { msg, dir: VIEWS[app.openView] };
 		hint('Building the model…');
 	} else {
 		hint(msg);
