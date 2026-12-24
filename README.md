@@ -1,6 +1,6 @@
 # NanoCAD
 
-**A full parametric 3D CAD program in a single 601 KB HTML file, built for the weakest computer you have.**
+**A full parametric 3D CAD program in a single 622 KB HTML file, built for the weakest computer you have.**
 
 NanoCAD needs no GPU, no install and no account. It does nothing while you're not using it. If a machine can open a modern browser, it can model real parts.
 
@@ -10,7 +10,7 @@ NanoCAD needs no GPU, no install and no account. It does nothing while you're no
 
 | | |
 | --- | --- |
-| **The whole program** | One file, `index.html`: **601 KB**, or **183 KB** gzipped. There's a hard cap of 1 MB. |
+| **The whole program** | One file, `index.html`: **622 KB**, or **191 KB** gzipped. There's a hard cap of 1 MB. |
 | **Install and build steps** | None. Open the file in a browser. |
 | **CPU when idle** | **About zero.** Nothing redraws until you move the mouse, press a key or the model changes. Idle for 30 seconds with a part open, it used less than a second of CPU time in total. |
 | **GPU** | **Not needed.** Every screenshot here was made on a machine with no GPU, with the 3D view drawn entirely in software. |
@@ -27,7 +27,7 @@ How it stays light:
 
 ### What the size doesn't include
 
-The 601 KB is NanoCAD itself. Solids are built by [OpenCascade](https://dev.opencascade.org) through [replicad](https://replicad.xyz), an industrial geometry kernel that is downloaded once, about 4.7 MB compressed. The 3D view uses [three.js](https://threejs.org), about 0.26 MB compressed. Both can be stored next to the file so NanoCAD runs fully offline (see [Running it](#running-it)). If the kernel isn't available, sketching still works.
+The 622 KB is NanoCAD itself. Solids are built by a geometry kernel, kept in the folder `geometry kernels`: [Open Cascade](https://dev.opencascade.org) through [replicad](https://replicad.xyz), about 4.7 MB compressed (downloaded once if the folder isn't there), or [Nanocore](https://github.com/Sir-FreezingZero/nanocore), about 0.4 MB compressed. The 3D view uses [three.js](https://threejs.org), about 0.26 MB compressed. Both can be stored next to the file so NanoCAD runs fully offline (see [Running it](#running-it)). If the kernel isn't available, sketching still works.
 
 The browser tab as a whole, including OpenCascade's working memory, used about 300 MB with the flange loaded. That was measured in Chrome with the 3D view drawn in software. Most of it is the kernel and the browser itself, not NanoCAD.
 
@@ -38,6 +38,7 @@ The browser tab as a whole, including OpenCascade's working memory, used about 3
 - **Features:** extrude, revolve, sweep, loft, hole, fillet, chamfer, shell, mirror, linear and circular patterns, and offset planes. There's a history timeline you can roll back.
 - **Inspect:** measure, and mass properties.
 - **Files:** save and open `.nano` projects, open STEP files (`.step`, `.stp`) or import them into the current model (**File → Import STEP**, or drop the file on the window), and export to STEP, STL or 3MF.
+- **Geometry kernels:** choose Open Cascade or Nanocore in the status bar, or show both side by side: one model, every action done in both, with build times (see [Geometry kernels](#geometry-kernels)).
 - **Themes:** dark, light, original and neon.
 
 ## Screenshots
@@ -60,11 +61,30 @@ The flange at the top is a revolved profile, a bolt hole repeated by a circular 
 | --- | --- |
 | ![Gear in the light theme](docs/screenshots/gear-light.png) | ![Enclosure in the original theme](docs/screenshots/enclosure-original.png) |
 
+## Geometry kernels
+
+Click the kernel's name in the status bar (bottom right). A click on a name uses that kernel; the checkboxes under **Side by side** show kernels next to each other. The model, camera and selection are shared; the view under the mouse is the one you pick in, and exports come from it. A step that fails in one kernel says which.
+
+Kernels live in the folder `geometry kernels` next to `index.html`, one folder each:
+
+```
+geometry kernels/kernels.js                 the list, in menu order
+geometry kernels/Open Cascade/library.js    the kernel, packed (its connector is built into index.html)
+geometry kernels/Nanocore/connector.js      connects the kernel to NanoCAD
+geometry kernels/Nanocore/library.js        the kernel, packed
+```
+
+They load as plain scripts, so this also works with `index.html` opened straight from the disk. To add a kernel, add its folder and its line in `kernels.js`, or point **Choose folder…** at it. What a connector has to offer is described at the top of the worker in `index.html`.
+
+`index.html` alone still works: Open Cascade then comes from the places below.
+
+`tests/kernels_test.py` clicks through modelling in each kernel and side by side.
+
 ## Running it
 
 Open `index.html` in a modern browser. Nothing needs to be installed or built.
 
-NanoCAD looks for three.js and the geometry kernel in this order:
+NanoCAD looks for three.js, and for Open Cascade when it is not in `geometry kernels`, in this order:
 
 1. A folder named in `<meta name="nanocad-three" content="folder/">` or `<meta name="nanocad-kernel" content="folder/">`
 2. A `three/` or `kernel/` folder next to the page, when the page is served over HTTP
@@ -73,6 +93,7 @@ NanoCAD looks for three.js and the geometry kernel in this order:
 To run fully offline, serve the folder with any static server (for example `python3 -m http.server`) and put these files next to `index.html`:
 
 ```
+geometry kernels/            # as in this repository, or the three kernel/ files below
 three/three.module.js        # three@0.160.0  build/three.module.js
 three/OrbitControls.js       # three@0.160.0  examples/jsm/controls/OrbitControls.js
 kernel/replicad_single.js    # replicad-opencascadejs@0.23.0  src/replicad_single.js

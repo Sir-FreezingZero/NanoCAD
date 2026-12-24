@@ -632,6 +632,92 @@ body {
   color: var(--border-hi);
 }
 
+/* kernel menu: name (use this kernel) and checkbox (show it beside the others) */
+.kernel-btn {
+  font-size: inherit;
+  color: inherit;
+}
+
+.kernel-btn::after {
+  content: ' ▴';
+}
+
+.kernel-btn:hover {
+  color: var(--text);
+}
+
+.kernel-row {
+  display: flex;
+  align-items: center;
+  gap: var(--g2);
+  padding-right: var(--g2);
+}
+
+.kernel-row .menu-item {
+  flex: 1;
+}
+
+.kernel-row.on .nm {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.kernel-row input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.kernel-state {
+  margin-left: auto;
+  padding-left: 14px;
+  font-size: var(--fs-lbl);
+}
+
+.kernel-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+/* side-by-side views: a dividing line and the kernel's name over each */
+.panes {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  pointer-events: none;
+}
+
+.pane {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  padding-bottom: 92px;
+}
+
+.pane + .pane {
+  border-left: 1px solid var(--border-hi);
+}
+
+.pane-label {
+  padding: 2px var(--g2);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--bg);
+  font-size: 10px;
+  color: var(--text2);
+  white-space: nowrap;
+}
+
+.pane-label b {
+  color: var(--text);
+}
+
+.pane.active .pane-label {
+  border-color: var(--accent);
+}
+
 .dropdown .menu-item kbd {
   padding-left: var(--g3);
 }
@@ -2161,6 +2247,7 @@ body {
  </div>
  <div class="workspace">
   <div id="canvas-container" class="canvas"></div>
+  <div id="panes" class="panes"></div>
   <div id="labels" class="labels"></div>
   <div id="loading" class="loading">Loading viewer…</div>
   <!-- everything floating over the view; items flow inside these groups, nothing is placed by another item's size -->
@@ -2276,13 +2363,15 @@ body {
   </div>
   <div class="status-r">
    <span id="status-dof"></span>
-   <span id="status-kernel">Kernel: loading…</span>
+   <button id="status-kernel" class="kernel-btn" title="Choose the geometry kernel">Kernel: loading…</button>
    <span id="status-coords">X 0.000 Y 0.000 Z 0.000</span>
    <span id="status-units">mm</span>
   </div>
  </div>
 </div>
 <div id="ctx-menu" class="menu-list ctx-menu surface" role="menu" hidden></div>
+<div id="kernel-menu" class="menu-list ctx-menu surface" hidden></div>
+<input id="kernel-folder" type="file" webkitdirectory hidden>
 <div id="prefs-modal" class="modal" hidden>
  <div class="modal-content prefs-win surface">
   <div class="head"><span>Preferences</span><button class="close-btn">×</button></div>
@@ -2431,15 +2520,42 @@ body {
   </div>
  </div>
 </div>
-<script type="text/plain" id="worker-src">// NanoCAD kernel worker: OpenCascade via replicad. KERNEL_SOURCES (put in by the page) lists where to load it from.
+<script type="text/plain" id="worker-src">// NanoCAD kernel worker: the feature history on any geometry kernel. One worker runs one kernel.
 //
-// Messages in:   { type: 'build', id, feats: [feature spec], pickIndex }   rebuild the history
+// Messages in:   { type: 'start', files, sources }                         load the kernel (see connect below)
+//                { type: 'build', id, feats: [feature spec], pickIndex }   rebuild the history
 //                { type: 'step', id }                                      STEP export of the last build
+//                { type: 'readstep', id, key, text }                       read a STEP file, to check it
 // Messages out:  { type: 'ready' | 'fail' }                                kernel loaded or not
-//                { type: 'built', id, status: [per feature], bodies: [mesh], planes, pick? }
-//                { type: 'step', id, buf } | { type: 'error', id, err }
+//                { type: 'built', id, status: [per feature], bodies: [mesh], planes, ms, pick? }
+//                { type: 'step', id, buf } | { type: 'parts', id, n } | { type: 'error', id, err }
 // A "feature spec" is the plain description made by resolveSpec() on the page.
-let replicad = null;
+//
+// connect (put in by the page) is the kernel's connector: async (files, sources) => an object with
+//   version, from                                text for the kernel menu; 'local' or 'web'
+//   A loop is a closed list of segments { t: 'l' line | 's' spline | arc, p: start, q: end, m: point between,
+//   k?: points a spline passes }; a profile is { outer: loop, holes: [loop] }. Angles are in degrees.
+//   extrude(profiles, vector), revolve(profiles, origin, direction, angle)      solids
+//   extrudeFace(face, vector, shift?), revolveFace(face, origin, direction, angle)   the same from a body's face
+//   sweep(loops, points, segments)               along the line through the points, or the curves they were taken from
+//   loft(loops, ruled)
+//   fuse(a, b), cut(a, b), common(a, b)
+//   unify(shape)                                 faces and edges that continue each other become one; takes shape over
+//   fillet(shape, edges, r), chamfer(shape, edges, d), shell(shape, faces, t)
+//   move(shape, vector), turn(shape, angle, origin, direction), mirror(shape, origin, normal)   new shapes
+//   compound(shapes)
+//   edges(shape) -> [{ a: start, b: end, m: middle, t: kind ('LINE', 'CIRCLE', ...) }]
+//   faces(shape) -> [{ c: centre of area, n: outward normal at the middle, t: kind ('PLANE', ...) }]
+//                                                edges and faces are passed back as listed here
+//   edgePoint(edge, 0..1) -> [x, y, z]
+//   bounds(shape) -> [low corner, high corner], volume(shape), isEmpty(shape) -> has no faces
+//   mesh(shape, tolerance, angle, again) -> { pos, nor, idx, groups: [{ s: first index, c: count, f: index in faces() }] }
+//                                                again: a mesh made before may be finer than now wanted
+//   readStep(text) -> { solids: [shape], extra: surfaces were left out }, writeStep([{ shape, name }]) -> ArrayBuffer
+//   and, where the kernel needs it: copy(shape), free(shape), memory() -> bytes,
+//   tidy(holders) (drop all shapes but these; may replace each holder's .shape)
+// Anything that fails throws an Error; the feature then shows it and the history goes on without it.
+let kernel = null;
 const cache = []; // per feature index: {key, bodies:[{id, name, shape, ver}], st, planes}
 // every body carries ver, a number that changes whenever an operation replaces its shape;
 // the page reports the versions it already shows, and those bodies are not meshed or sent again
@@ -2475,98 +2591,39 @@ function regions3(f, off) {
 		}));
 	return f.regions.map(r => ({ outer: cv(r.outer), holes: r.holes.map(cv) }));
 }
-// 3D wire of one region's outer loop, in a given basis
-function regionWire(B, outer, off = 0) {
-	return makeWire(
-		outer.map(s => ({
-			t: s.t,
-			p: sketchToWorld(B, s.p, off),
-			q: sketchToWorld(B, s.q, off),
-			m: sketchToWorld(B, s.m, off),
-			...(s.k ? { k: s.k.map(q => sketchToWorld(B, q, off)) } : {})
-		}))
-	);
-}
+// one closed loop in 3D, in a given basis
+const loop3 = (B, segs) =>
+	segs.map(s => ({
+		t: s.t,
+		p: sketchToWorld(B, s.p),
+		q: sketchToWorld(B, s.q),
+		m: sketchToWorld(B, s.m),
+		...(s.k ? { k: s.k.map(q => sketchToWorld(B, q)) } : {})
+	}));
 // vector object or array → [x, y, z]
 const toArray = v => (Array.isArray(v) ? v : [v.x, v.y, v.z]);
 // distance between two 3D points
 const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
-// load OpenCascade + replicad from the first source that works (local copies come first); self-test before use
-async function loadKernel() {
-	let err = null;
-	for (const c of KERNEL_SOURCES) {
-		try {
-			const ocMod = await import(c.oc);
-			const OC = await ocMod.default({ locateFile: () => c.wasm });
-			const rep = await import(c.rep);
-			rep.setOC(OC);
-			const t = rep.makeBox([0, 0, 0], [1, 1, 1]);
-			t.mesh({ tolerance: 0.1, angularTolerance: 0.5 });
-			t.edges[0].pointAt(0.5);
-			t.faces[0].center;
-			replicad = rep;
-			postMessage({ type: 'ready', from: c.from });
-			return;
-		} catch (e) {
-			err = e;
-			console.warn('kernel candidate failed', c, e && e.message);
-		}
-	}
-	postMessage({ type: 'fail', err: String((err && err.message) || err) });
-}
-
-// ── geometry builders ────────────────────────────────────────────
-const revSegs = segs =>
-	segs
-		.slice()
-		.reverse()
-		.map(s => ({ ...s, p: s.q, q: s.p, ...(s.k ? { k: [...s.k].reverse() } : {}) }));
-// closed wire from line / arc / spline segments
-function makeWire(segs) {
-	return replicad.assembleWire(
-		segs.map(s =>
-			s.t === 'l'
-				? replicad.makeLine(s.p, s.q)
-				: s.t === 's'
-				  ? replicad.makeBSplineApproximation([s.p, ...(s.k || []), s.q])
-				  : replicad.makeThreePointArc(s.p, s.m, s.q)
-		)
-	);
-}
 // signed volume of a shape (1 if it can't be measured)
 function volumeOf(s) {
 	try {
-		return replicad.measureVolume(s);
+		return kernel.volume(s);
 	} catch {
 		return 1;
 	}
 }
-// solid from one closed loop (flips the loop if it came out inside-out)
-function solidFrom(segs, mk) {
-	let s = mk(replicad.makeFace(makeWire(segs)));
-	if (volumeOf(s) < 0) s = mk(replicad.makeFace(makeWire(revSegs(segs))));
-	return s;
-}
-// solid from a profile: outer loop minus holes
-function regionSolid(reg, mk) {
-	let s = solidFrom(reg.outer, mk);
-	for (const h of reg.holes) s = s.cut(solidFrom(revSegs(h), mk));
-	return s;
-}
-// one solid from several profiles (fused)
-function toolFromRegions(regs, mk) {
-	let t = null;
-	for (const r of regs) {
-		const s = regionSolid(r, mk);
-		t = t ? t.fuse(s) : s;
-	}
-	return t;
+// copy / free shapes (for kernels whose memory is freed by hand)
+const copyOf = s => (kernel.copy ? kernel.copy(s) : s);
+function free(s) {
+	try {
+		kernel.free?.(s);
+	} catch {}
 }
 // shape has no faces (or is broken)
 function isEmpty(s) {
 	try {
-		return !s || s.faces.length === 0;
+		return !s || kernel.isEmpty(s);
 	} catch {
 		return true;
 	}
@@ -2580,30 +2637,13 @@ let previewId = null,
 function keepPreview(f, tool) {
 	if (f.id !== previewId) return;
 	try {
-		const m = tool.mesh({ tolerance: Math.min(0.5, Math.max(0.002, bboxDiag(tool) / 2500)), angularTolerance: 0.25 });
-		prevMesh = { id: f.id, key: curKey, op: f.op || 'new', pos: m.vertices, nor: m.normals, idx: m.triangles };
+		const { pos, nor, idx } = kernel.mesh(tool, Math.min(0.5, Math.max(0.002, bboxDiag(tool) / 2500)), 0.25);
+		prevMesh = { id: f.id, key: curKey, op: f.op || 'new', pos, nor, idx };
 	} catch {}
 }
 // merge faces that lie on one surface (and edges on one curve) after a boolean, so a join leaves no
-// seam lines across a flat face; if OpenCascade can't, the shape stays as it was
-function unify(shape) {
-	try {
-		// replicad's simplify() uses OpenCascade's tightest tolerance, which misses faces left a
-		// rounding error apart (a join's two front faces): 1e-5 mm still tells real steps apart
-		const oc = replicad.getOC(),
-			up = new oc.ShapeUpgrade_UnifySameDomain_2(shape.wrapped, true, true, false);
-		up.SetLinearTolerance(1e-5);
-		up.SetAngularTolerance(1e-6);
-		up.Build();
-		const u = replicad.cast(up.Shape());
-		up.delete();
-		if (!isEmpty(u)) {
-			shape.delete();
-			return u;
-		}
-	} catch {}
-	return shape;
-}
+// seam lines across a flat face; if the kernel can't, the shape stays as it was
+const unify = shape => (isEmpty(shape) ? shape : kernel.unify(shape));
 // apply a new solid to the bodies: new body, join, cut or intersect. Returns a warning when a cut
 // removes no material
 function combine(bodies, tool, f) {
@@ -2624,37 +2664,21 @@ function combine(bodies, tool, f) {
 	let tg = f.target && f.target !== 'auto' && f.target !== 'all' ? byId(f.target) : null;
 	if (!tg || !tg.length) tg = op === 'join' ? [bodies[bodies.length - 1]] : bodies.slice();
 	let removed = op !== 'cut';
-	if (op === 'join') setShape(tg[0], unify(tg[0].shape.fuse(tool)));
+	if (op === 'join') setShape(tg[0], unify(kernel.fuse(tg[0].shape, tool)));
 	else
 		tg.forEach(b => {
 			const v0 = op === 'cut' ? volumeOf(b.shape) : 0;
-			setShape(b, unify(op === 'cut' ? b.shape.cut(tool) : b.shape.intersect(tool)));
+			setShape(b, unify(op === 'cut' ? kernel.cut(b.shape, tool) : kernel.common(b.shape, tool)));
 			if (op === 'cut' && v0 - volumeOf(b.shape) > 1e-9 * Math.max(1, Math.abs(v0))) removed = true;
 		});
 	for (let i = bodies.length - 1; i >= 0; i--) if (isEmpty(bodies[i].shape)) bodies.splice(i, 1);
 	return removed ? null : 'The cut removed no material — check the direction (Flip) or the distance';
 }
 
-// match stored signatures to current topology
-function edgeSig(e) {
-	const a = toArray(e.startPoint),
-		b = toArray(e.endPoint),
-		m = toArray(e.pointAt(0.5));
-	return { a, b, m, t: e.geomType };
-}
-// face signature: centre, normal and surface type
-function faceSig(f) {
-	let n = [0, 0, 0];
-	try {
-		n = toArray(f.normalAt());
-	} catch {}
-	return { c: toArray(f.center), n, t: f.geomType };
-}
 // size of a shape (bounding-box diagonal)
 function bboxDiag(shape) {
 	try {
-		const bb = shape.boundingBox;
-		const [lo, hi] = bb.bounds;
+		const [lo, hi] = kernel.bounds(shape);
 		return dist3(lo, hi);
 	} catch {
 		return 100;
@@ -2669,7 +2693,7 @@ function bboxDiag(shape) {
 // the reference as lost and asks for a re-pick, rather than silently using the wrong edge or face.
 const boundsOf = shape => {
 	try {
-		return shape.boundingBox.bounds;
+		return kernel.bounds(shape);
 	} catch {
 		return null;
 	}
@@ -2718,14 +2742,21 @@ function matchRefs(shape, sigs, cur, { what, exactAll, exactSc, like, pos }) {
 		return fuzzy.c;
 	});
 }
-// find stored edge references on the rebuilt shape; returns each match's midpoint, or, with
-// get = 'edge', the matched edge itself. Step 1 compares midpoint and ends (either way round).
-function matchEdges(shape, sigs, get) {
-	const all = shape.edges;
-	return matchRefs(shape, sigs, all.map((e, i) => ({ ...edgeSig(e), i })), {
+// A full circle has no start of its own (that depends on the kernel): it is known by its centre.
+const isRound = e => e.t === 'CIRCLE' && dist3(e.a, e.b) < 1e-6 * dist3(e.a, e.m);
+const placeOf = e => (isRound(e) ? mul3(add3(e.a, e.m), 0.5) : e.m);
+// how far apart two edges are: middles and ends (either way round), or centres and radii
+const edgeGap = (c, s) =>
+	dist3(placeOf(c), placeOf(s)) +
+	(isRound(c) && isRound(s)
+		? Math.abs(dist3(c.a, c.m) - dist3(s.a, s.m)) / 2
+		: 0.5 * Math.min(dist3(c.a, s.a) + dist3(c.b, s.b), dist3(c.a, s.b) + dist3(c.b, s.a)));
+// find stored edge references on the rebuilt shape; returns its edges
+const matchEdges = (shape, sigs) =>
+	matchRefs(shape, sigs, kernel.edges(shape), {
 		what: 'Edge',
 		exactAll: true,
-		exactSc: (c, s) => dist3(c.m, s.m) + 0.5 * Math.min(dist3(c.a, s.a) + dist3(c.b, s.b), dist3(c.a, s.b) + dist3(c.b, s.a)),
+		exactSc: edgeGap,
 		like: (c, s) => {
 			if (c.t !== s.t) return false;
 			const cd = chordDir(c),
@@ -2733,20 +2764,16 @@ function matchEdges(shape, sigs, get) {
 			if (!sd || !cd) return !sd && !cd; // closed edges only match closed edges
 			return Math.abs(dot3(cd, sd)) >= 0.98;
 		},
-		pos: c => c.m
-	}).map(c => (get === 'edge' ? all[c.i] : c.m));
-}
-// find stored face references on the rebuilt shape; returns each match's centre
-function matchFaces(shape, sigs) {
-	return matchRefs(shape, sigs, shape.faces.map(faceSig), {
+		pos: placeOf
+	});
+// find stored face references on the rebuilt shape; returns its faces
+const matchFaces = (shape, sigs) =>
+	matchRefs(shape, sigs, kernel.faces(shape), {
 		what: 'Face',
 		exactSc: (c, s) => dist3(c.c, s.c),
 		like: (c, s) => c.t === s.t && dot3(c.n, s.n) >= 0.99,
 		pos: c => c.c
-	}).map(c => c.c);
-}
-// is p within tol of any listed point?
-const nearAny = (list, p, tol) => list.some(q => dist3(q, p) < tol);
+	});
 
 // centre of the circle through three points (null if they are in line)
 function circleCentre3(a, b, c) {
@@ -2767,6 +2794,19 @@ function circleCentre3(a, b, c) {
 // 't' (the point at parameter t) }. Each rebuild finds the edge again on the bodies as they are at the
 // sketch's place in the history and reports where the point is now (refPos), so the page can move the
 // sketch to follow the body. Returns how many references could not be found.
+// (on a full circle a, b and m are where the kernel that made the reference started it: the same direction
+// from the centre is taken, as long as it lies in the circle's plane)
+function onCircle(e, was, k) {
+	const c = placeOf(e),
+		r = dist3(e.a, c),
+		d = sub3(was[k], placeOf(was)),
+		p = add3(c, mul3(d, r / Math.hypot(...d))),
+		q = sub3(kernel.edgePoint(e, 0.25), c),
+		u = sub3(e.a, c),
+		v = sub3(p, c),
+		out = dot3(v, [q[1] * u[2] - q[2] * u[1], q[2] * u[0] - q[0] * u[2], q[0] * u[1] - q[1] * u[0]]);
+	return Math.abs(out) < 1e-6 * r ** 3 ? p : e[k];
+}
 let refPos = {}; // sketch id -> { pts: {point id: [x, y, z]}, rads: {constraint id: r} }
 function resolveSketchRefs(bodies, f) {
 	const out = { pts: {}, rads: {} };
@@ -2775,9 +2815,8 @@ function resolveSketchRefs(bodies, f) {
 		try {
 			const b = bodies.find(x => x.id === r.e.body);
 			if (!b) throw new Error('body gone');
-			const e = matchEdges(b.shape, [r.e], 'edge')[0];
-			const a = toArray(e.startPoint),
-				z = toArray(e.endPoint);
+			const e = matchEdges(b.shape, [r.e])[0],
+				{ a, b: z } = e;
 			// the matched edge may run the other way: compare its ends with the stored ones
 			// (as fractions of the body box when the reference has one, so a grown body still compares)
 			const box = r.e.box && boundsOf(b.shape),
@@ -2786,12 +2825,13 @@ function resolveSketchRefs(bodies, f) {
 					dist3(at(a, box), at(r.e.b, r.e.box)) + dist3(at(z, box), at(r.e.a, r.e.box)) <
 					dist3(at(a, box), at(r.e.a, r.e.box)) + dist3(at(z, box), at(r.e.b, r.e.box));
 			let p = null;
-			if (r.k === 'a') p = rev ? z : a;
+			if ('abm'.includes(r.k) && isRound(e) && isRound(r.e)) p = onCircle(e, r.e, r.k);
+			else if (r.k === 'a') p = rev ? z : a;
 			else if (r.k === 'b') p = rev ? a : z;
-			else if (r.k === 'm') p = toArray(e.pointAt(0.5));
-			else if (r.k === 't') p = toArray(e.pointAt(rev ? 1 - r.t : r.t));
+			else if (r.k === 'm') p = e.m;
+			else if (r.k === 't') p = kernel.edgePoint(e, rev ? 1 - r.t : r.t);
 			else {
-				const c = circleCentre3(a, toArray(e.pointAt(1 / 3)), toArray(e.pointAt(2 / 3)));
+				const c = circleCentre3(a, kernel.edgePoint(e, 1 / 3), kernel.edgePoint(e, 2 / 3));
 				if (!c) throw new Error('not a circle');
 				if (r.k === 'c') p = c;
 				else out.rads[r.id] = dist3(c, a);
@@ -2832,7 +2872,7 @@ function holeTool(f, p, dir, L, both) {
 		const n = pts[(i + 1) % pts.length];
 		return { t: 'l', p: q, q: n, m: mul3(add3(q, n), 0.5) };
 	});
-	return solidFrom(segs, face => replicad.revolution(face, p, dir, 360));
+	return kernel.revolve([{ outer: segs, holes: [] }], p, dir, 360);
 }
 // the bodies a whole-body feature (mirror, pattern, hole at sketch points) works on: the picked
 // bodies (f.target: a list, or one id in older files) or all of them
@@ -2848,20 +2888,24 @@ function profileFaces(bodies, sigs) {
 	for (const bid of new Set(sigs.map(x => x.body))) {
 		const b = bodies.find(x => x.id === bid);
 		if (!b) throw new Error('Body of a picked face is missing');
-		const mine = sigs.filter(x => x.body === bid),
-			cs = matchFaces(b.shape, mine),
-			tol = 1e-5 * bboxDiag(b.shape) + 1e-7;
-		for (const c of cs) {
-			const fc = b.shape.faces.find(x => dist3(toArray(x.center), c) < tol);
-			if (!fc) throw new Error('Face reference lost or ambiguous after an earlier change - re-pick faces');
-			if (fc.geomType !== 'PLANE') throw new Error('Only flat faces can be used as profiles');
+		for (const fc of matchFaces(
+			b.shape,
+			sigs.filter(x => x.body === bid)
+		)) {
+			if (fc.t !== 'PLANE') throw new Error('Only flat faces can be used as profiles');
 			out.push(fc);
 		}
 	}
 	return out;
 }
-// solids of revolves made from faces, by feature id: what a later feature mirror / pattern copies
+// solids of extrudes and revolves made from faces, by feature id, each as { shape }: what a later feature
+// mirror / pattern copies
 const faceSolids = new Map();
+function keepFaceSolid(f, shape) {
+	const old = faceSolids.get(f.id);
+	if (old) free(old.shape);
+	faceSolids.set(f.id, { shape: copyOf(shape) });
+}
 // the solid an extrude / revolve / sweep / loft adds or cuts, before it meets the bodies (bodies: as they
 // are before it; a feature mirror or pattern copies it without)
 function featureSolid(f, bodies) {
@@ -2873,9 +2917,7 @@ function featureSolid(f, bodies) {
 			const dir = mul3(basisOf(f).n, sg);
 			const v = dir.map(x => x * f.len);
 			// off: Start offset, along the sketch normal whichever way the extrude goes
-			tool = toolFromRegions(regions3(f, f.start * sg + (f.off || 0)), face =>
-				replicad.basicFaceExtrusion(face, new replicad.Vector(v))
-			);
+			tool = kernel.extrude(regions3(f, f.start * sg + (f.off || 0)), v);
 		}
 		// flat faces of bodies as profiles (push / pull): each goes along its own outward normal (Flip: inward),
 		// found again on the bodies as they are before this feature. A feature mirror / pattern made later
@@ -2884,18 +2926,15 @@ function featureSolid(f, bodies) {
 			if (!bodies) {
 				const kept = faceSolids.get(f.id);
 				if (!kept) throw new Error('Extruded faces not found');
-				return kept.clone();
+				return copyOf(kept.shape);
 			}
 			for (const fc of profileFaces(bodies, faces)) {
-				const n = mul3(toArray(fc.normalAt()), sg),
+				const n = mul3(fc.n, sg),
 					sh = f.start + (f.off || 0) * sg,
-					// shape transforms replace their receiver, so the moved face is a clone
-					base = sh ? fc.clone().translate(mul3(n, sh)) : fc,
-					part = replicad.basicFaceExtrusion(base, new replicad.Vector(mul3(n, f.len)));
-				tool = tool ? tool.fuse(part) : part;
+					part = kernel.extrudeFace(fc, mul3(n, f.len), sh ? mul3(n, sh) : null);
+				tool = tool ? kernel.fuse(tool, part) : part;
 			}
-			faceSolids.get(f.id)?.delete();
-			faceSolids.set(f.id, tool.clone());
+			keepFaceSolid(f, tool);
 		}
 		if (!tool) throw new Error('No profile');
 		return tool;
@@ -2908,56 +2947,42 @@ function featureSolid(f, bodies) {
 			O = sketchToWorld(B, f.axis.a);
 			D0 = sub3(sketchToWorld(B, f.axis.b), O);
 		}
-		const D = mul3(D0, (f.flip ? -1 : 1) / (Math.hypot(...D0) || 1)),
-			turn = face => replicad.revolution(face, O, D, f.angle);
-		let tool = f.regions.length ? toolFromRegions(regions3(f, 0), turn) : null;
+		const D = mul3(D0, (f.flip ? -1 : 1) / (Math.hypot(...D0) || 1));
+		let tool = f.regions.length ? kernel.revolve(regions3(f, 0), O, D, f.angle) : null;
 		// flat faces of bodies as profiles (as Fusion and Onshape allow): found again on the bodies as they are
 		// before this feature. A feature mirror / pattern made later copies the solid kept here.
 		if (f.faces.length) {
 			if (!bodies) {
 				const kept = faceSolids.get(f.id);
 				if (!kept) throw new Error('Revolved faces not found');
-				return kept.clone();
+				return copyOf(kept.shape);
 			}
 			for (const fc of profileFaces(bodies, f.faces)) {
-				const part = turn(fc);
-				tool = tool ? tool.fuse(part) : part;
+				const part = kernel.revolveFace(fc, O, D, f.angle);
+				tool = tool ? kernel.fuse(tool, part) : part;
 			}
 		}
 		if (!tool) throw new Error('No profile');
 		// symmetric / two-sided: the turned solid starts before the sketch
-		if (f.start) tool = tool.rotate(f.start, O, D);
-		if (f.faces.length) {
-			faceSolids.get(f.id)?.delete();
-			faceSolids.set(f.id, tool.clone());
-		}
+		if (f.start) tool = kernel.turn(tool, f.start, O, D);
+		if (f.faces.length) keepFaceSolid(f, tool);
 		return tool;
 	} else if (f.kind === 'sweep') {
-		// spine: polyline wire of the traced path (closed if first and last match)
-		// an open path must stay open: closing it builds a degenerate loop that OpenCascade
-		// rejects (error 10033840 / 10033804)
 		const pts = f.path.pts;
 		if (!pts || pts.length < 2) throw new Error('Path is empty');
-		const lines = pts.slice(0, -1).map((p, i) => replicad.makeLine(p, pts[i + 1]));
-		if (dist3(pts[0], pts[pts.length - 1]) < 1e-9 && pts.length > 3) {
-			// genuinely closed path (explicit duplicate endpoint): drop the duplicate
-			lines.pop();
-		}
-		const spine = replicad.assembleWire(lines);
-		let tool = null;
-		for (const r of f.regions) {
-			const part = replicad.genericSweep(regionWire(basisOf(f), r.outer), spine, {
-				transitionMode: 'round'
-			});
-			tool = tool ? tool.fuse(part) : part;
-		}
+		if (!f.regions.length) throw new Error('No profile');
+		const tool = kernel.sweep(
+			f.regions.map(r => loop3(basisOf(f), r.outer)),
+			pts,
+			f.path.segs
+		);
 		if (!tool || isEmpty(tool)) throw new Error('Sweep failed');
 		return tool;
 	} else if (f.kind === 'loft') {
 		if (f.sections.length < 2) throw new Error('Pick at least two sections');
-		const tool = replicad.loft(
-			f.sections.map(s => regionWire(s.basis, s.outer)),
-			{ ruled: !!f.ruled }
+		const tool = kernel.loft(
+			f.sections.map(s => loop3(s.basis, s.outer)),
+			!!f.ruled
 		);
 		if (!tool || isEmpty(tool)) throw new Error('Loft failed');
 		return tool;
@@ -2976,13 +3001,8 @@ function holeDrills(bodies, f) {
 	for (const [bid, sigs] of groups) {
 		const b = bodies.find(x => x.id === bid);
 		if (!b) throw new Error('Body missing');
-		const cs = matchFaces(b.shape, sigs),
-			diag = bboxDiag(b.shape);
-		cs.forEach((c, i) => {
-			const fc = b.shape.faces.find(fx => dist3(toArray(fx.center), c) < 1e-5 * diag + 1e-7);
-			if (!fc) return;
-			const nn = toArray(fc.normalAt()),
-				q = sigs[i].p;
+		matchFaces(b.shape, sigs).forEach(({ c, n: nn }, i) => {
+			const q = sigs[i].p;
 			// the clicked spot, moved onto the face's plane where it is now
 			const p = q ? add3(q, mul3(nn, dot3(sub3(c, q), nn))) : c;
 			drills.push({ targets: [b], p, dir: mul3(nn, -1), both: false });
@@ -3009,52 +3029,29 @@ function copyFeats(bodies, f, xfs, warn) {
 		} else solids = [{ tool: featureSolid(src), as: {} }];
 		xfs.forEach((xf, i) =>
 			solids.forEach(({ tool, as }, j) => {
-				if (combine(bodies, xf(tool.clone()), { ...src, ...as, id: `${f.id}_${src.id}_${i}_${j}` })) missed++;
+				if (combine(bodies, xf(tool), { ...src, ...as, id: `${f.id}_${src.id}_${i}_${j}` })) missed++;
 			})
 		);
-		solids.forEach(x => x.tool.delete());
+		solids.forEach(x => free(x.tool));
 	}
 	if (missed) warn.note = `${missed} cut cop${missed === 1 ? 'y' : 'ies'} removed no material`;
 }
-// STEP files of the document (key → text) and their parts once read (key → { solids, extra }); reading is the
+// STEP files of the document (key → text) and their parts once read (key → { solids: [{ shape }], extra }); reading is the
 // slow step, so it is done once per file
 let stepFiles = {};
 const stepParts = new Map();
 const freeParts = key => {
-	stepParts.get(key)?.solids.forEach(s => s.delete());
+	stepParts.get(key)?.solids.forEach(x => free(x.shape));
 	stepParts.delete(key);
 };
-// solids of a STEP file, each placed as in its assembly, in mm (OpenCascade converts the file's units).
+// solids of a STEP file, each placed as in its assembly, in mm (the kernel converts the file's units).
 // A file with only surfaces gives them as one part; extra: surfaces lying beside the solids, left out
 function readStep(key, text) {
 	if (stepParts.has(key)) return stepParts.get(key);
 	if (!text) throw new Error('STEP data missing');
-	const oc = replicad.getOC(),
-		reader = new oc.STEPControl_Reader_1(),
-		progress = new oc.Message_ProgressRange_1();
-	let shape = null;
-	try {
-		oc.FS.writeFile('/in.step', text);
-		reader.ReadFile('/in.step');
-		reader.TransferRoots(progress);
-		const one = reader.OneShape();
-		if (!one.IsNull()) shape = replicad.cast(one);
-	} catch (e) {
-		if (isFatal(e)) throw e;
-	} finally {
-		oc.FS.unlink('/in.step');
-		reader.delete();
-		progress.delete();
-	}
-	if (isEmpty(shape)) throw new Error('No solids or surfaces could be read from this STEP file');
-	const count = s => [...replicad.iterTopo(s.wrapped, 'face')].length;
-	let solids = [...replicad.iterTopo(shape.wrapped, 'solid')].map(s => replicad.cast(s)),
-		extra = false;
-	if (solids.length) {
-		extra = count(shape) > solids.reduce((n, s) => n + count(s), 0);
-		shape.delete();
-	} else solids = [shape];
-	const parts = { solids, extra };
+	const { solids, extra } = kernel.readStep(text);
+	if (!solids.length) throw new Error('No solids or surfaces could be read from this STEP file');
+	const parts = { solids: solids.map(shape => ({ shape })), extra };
 	stepParts.set(key, parts);
 	return parts;
 }
@@ -3078,7 +3075,7 @@ function applyFeature(bodies, f) {
 		}
 		let c;
 		try {
-			c = matchFaces(b.shape, [f.face])[0];
+			c = matchFaces(b.shape, [f.face])[0].c;
 		} catch {
 			return 'Sketch face not found — using last position';
 		}
@@ -3088,11 +3085,11 @@ function applyFeature(bodies, f) {
 		return refWarn;
 	} else if (f.kind === 'import') {
 		const { solids, extra } = readStep(f.file, stepFiles[f.file]);
-		solids.forEach((s, i) =>
+		solids.forEach((x, i) =>
 			bodies.push({
 				id: 'B' + f.id + (i ? '_' + i : ''),
 				name: f.name + (solids.length > 1 ? ' ' + (i + 1) : ''),
-				shape: s.clone(),
+				shape: copyOf(x.shape),
 				ver: ++shapeVer
 			})
 		);
@@ -3109,25 +3106,16 @@ function applyFeature(bodies, f) {
 		for (const [bid, sigs] of groups) {
 			const b = bodies.find(x => x.id === bid);
 			if (!b) throw new Error('Body missing');
-			const mids = matchEdges(b.shape, sigs),
-				tol = 1e-5 * bboxDiag(b.shape) + 1e-7;
-			const pick = e => nearAny(mids, toArray(e.pointAt(0.5)), tol);
-			const fn = f.kind === 'fillet' ? 'fillet' : 'chamfer';
-			let res;
-			try {
-				res = b.shape[fn](e => (pick(e) ? f.r : null));
-			} catch (e1) {
-				res = b.shape[fn](f.r, ef => ef.when(({ element }) => pick(element))); // finder filters receive { element, normal }
-			}
-			if (isEmpty(res)) throw new Error(fn + ' failed');
+			const res = kernel[f.kind](b.shape, matchEdges(b.shape, sigs), f.r);
+			if (isEmpty(res)) throw new Error(f.kind + ' failed');
 			setShape(b, res);
 		}
 	} else if (f.kind === 'shell') {
 		if (!f.faces.length) throw new Error('No faces selected');
 		// a failed shell says what to try next; the kernel's own report is only a number (see kernelFailed)
-		const occtMsg = e => {
+		const shellMsg = e => {
 			const m = String((e && e.message) || e).trim();
-			return kernelFailed(m) || /10033|boom|BRep/i.test(m)
+			return kernelFailed(m)
 				? 'Shell failed: the kernel could not hollow this body. Try removing a different face ' +
 				  '(not one that other features stand on) or a smaller thickness.'
 				: `Shell failed: ${m}`;
@@ -3135,23 +3123,18 @@ function applyFeature(bodies, f) {
 		const bid = f.faces[0].body,
 			b = bodies.find(x => x.id === bid);
 		if (!b) throw new Error('Body missing');
-		const cs = matchFaces(b.shape, f.faces.filter(x => x.body === bid)),
-			tol = 1e-5 * bboxDiag(b.shape) + 1e-7;
-		const pick = fc => nearAny(cs, toArray(fc.center), tol);
+		const fs = matchFaces(
+			b.shape,
+			f.faces.filter(x => x.body === bid)
+		);
 		let res;
 		try {
-			res = b.shape.shell(f.t, ff => ff.when(({ element }) => pick(element))); // finder filters receive { element, normal }
-		} catch (e1) {
-			try {
-				res = b.shape.shell({
-					thickness: f.t,
-					filter: new replicad.FaceFinder().when(({ element }) => pick(element))
-				});
-			} catch (e2) {
-				throw new Error(occtMsg(e2));
-			}
+			res = kernel.shell(b.shape, fs, f.t);
+		} catch (e) {
+			if (isFatal(e)) throw e;
+			throw new Error(shellMsg(e));
 		}
-		if (isEmpty(res)) throw new Error(occtMsg({ message: '10033840 (empty result)' }));
+		if (isEmpty(res)) throw new Error(shellMsg(10033840));
 		setShape(b, res);
 	} else if (f.kind === 'mirror') {
 		// every body is fused with its mirror image about the origin plane or flat face
@@ -3163,22 +3146,12 @@ function applyFeature(bodies, f) {
 		} else {
 			const b = bodies.find(x => x.id === f.pl.body);
 			if (!b) throw new Error('Body missing');
-			const c = matchFaces(b.shape, [f.pl])[0];
-			const diag = bboxDiag(b.shape);
-			const fc = b.shape.faces.find(
-				fx => dist3(toArray(fx.center), c) < 1e-5 * diag + 1e-7
-			);
-			if (!fc) throw new Error('Mirror plane lost — re-pick');
-			o = c;
-			n = toArray(fc.normalAt());
+			({ c: o, n } = matchFaces(b.shape, [f.pl])[0]);
 		}
-		// shape transforms replace their receiver (the original is deleted), so a clone
-		// is transformed and the RETURNED shape used — never the original wrapper
-		if (f.feats) copyFeats(bodies, f, [x => x.mirror(new replicad.Plane(o, null, n))], warn);
+		if (f.feats) copyFeats(bodies, f, [x => kernel.mirror(x, o, n)], warn);
 		else
 			targetsOf(bodies, f).forEach(b => {
-				const img = b.shape.clone().mirror(new replicad.Plane(o, null, n));
-				setShape(b, unify(b.shape.fuse(img)));
+				setShape(b, unify(kernel.fuse(b.shape, kernel.mirror(b.shape, o, n))));
 			});
 	} else if (f.kind === 'patternl' || f.kind === 'patternc') {
 		// the copies' moves: along two directions (an origin axis or a picked straight edge: v1, v2), or
@@ -3190,29 +3163,30 @@ function applyFeature(bodies, f) {
 				a2 = f.v2 || AX[f.dir2] || AX.y;
 			for (let i = 0; i < f.n1; i++)
 				for (let j = 0; j < f.n2; j++)
-					if (i || j) xfs.push(x => x.translate(add3(mul3(a1, i * f.s1), mul3(a2, j * f.s2))));
+					if (i || j) xfs.push(x => kernel.move(x, add3(mul3(a1, i * f.s1), mul3(a2, j * f.s2))));
 		} else {
 			const o = f.o || [0, 0, 0],
 				v = f.v || AX[f.axis] || AX.z;
-			for (let i = 1; i < f.n; i++) xfs.push(x => x.rotate((f.angle * i) / f.n, o, v));
+			for (let i = 1; i < f.n; i++) xfs.push(x => kernel.turn(x, (f.angle * i) / f.n, o, v));
 		}
 		if (f.feats) copyFeats(bodies, f, xfs, warn);
 		else {
-			// bodies: every body is replaced by the fusion of its copies; copies OCCT cannot fuse (deep
+			// bodies: every body is replaced by the fusion of its copies; copies the kernel cannot fuse (deep
 			// overlaps) are kept in a compound instead of failing
 			targetsOf(bodies, f).forEach(b => {
-				let acc = b.shape.clone(); // the pattern keeps the original
+				let acc = copyOf(b.shape); // the pattern keeps the original
 				const unfused = [];
 				for (const xf of xfs) {
-					const cp = xf(b.shape.clone());
+					const cp = xf(b.shape);
 					try {
-						acc = acc.fuse(cp);
+						acc = kernel.fuse(acc, cp);
 					} catch (e) {
+						if (isFatal(e)) throw e;
 						unfused.push(cp);
 					}
 				}
 				if (unfused.length) {
-					acc = replicad.makeCompound([acc, ...unfused]);
+					acc = kernel.compound([acc, ...unfused]);
 					warn.note = `${unfused.length} pattern copy(ies) kept unfused`;
 				}
 				if (!acc || isEmpty(acc)) throw new Error('Pattern failed');
@@ -3233,18 +3207,18 @@ function applyFeature(bodies, f) {
 			for (const b of d.targets) {
 				const L = f.through ? bboxDiag(b.shape) * 1.5 + 10 : f.depth;
 				const tool = holeTool(f, d.p, d.dir, L, d.both);
-				if (f.id === previewId) shown.push(tool.clone());
+				if (f.id === previewId) shown.push(copyOf(tool));
 				const v0 = volumeOf(b.shape),
-					res = b.shape.cut(tool);
+					res = kernel.cut(b.shape, tool);
 				if (isEmpty(res)) throw new Error('Hole failed');
 				if (v0 - volumeOf(res) > 1e-9 * Math.max(1, Math.abs(v0))) {
 					removed = true;
 					setShape(b, res);
-				} else res.delete?.();
+				} else free(res);
 			}
 			if (!removed) empty++;
 		}
-		if (shown.length) keepPreview({ ...f, op: 'cut' }, replicad.makeCompound(shown));
+		if (shown.length) keepPreview({ ...f, op: 'cut' }, kernel.compound(shown));
 		if (empty)
 			warn.note =
 				`${empty} hole(s) removed no material — check the position` + (f.through ? '' : ' or Flip');
@@ -3256,33 +3230,15 @@ function applyFeature(bodies, f) {
 let meshQ = 1, // model smoothness preference: > 1 coarser, < 1 finer
 	lastMeshQ = 1; // the one the last build meshed with
 function meshBody(b, tol) {
-	// OpenCascade keeps a triangulation the shape already has (a finer one satisfies a coarser request), so when
-	// the smoothness preference has just changed it is cleared first, and the change works both ways
-	if (meshQ !== lastMeshQ)
-		try {
-			replicad.getOC().BRepTools.Clean(b.shape.wrapped, true);
-		} catch (e) {
-			console.warn('mesh clean', e);
-		}
-	const m = b.shape.mesh({ tolerance: tol, angularTolerance: Math.min(0.6, 0.25 * meshQ) });
-	const pos = new Float32Array(m.vertices),
-		nor = new Float32Array(m.normals),
-		idx = new Uint32Array(m.triangles);
-	// faceGroups tag triangles with the face's hash code; map it to the face's index in shape.faces
-	const fl = b.shape.faces,
-		fIdx = new Map(fl.map((f, i) => [f.hashCode, i]));
-	let groups = m.faceGroups.map(g => ({ s: g.start, c: g.count, f: fIdx.get(g.faceId) ?? -1 }));
-	const tot = groups.reduce((s, g) => s + g.c, 0);
-	if (tot * 3 === idx.length) groups = groups.map(g => ({ s: g.s * 3, c: g.c * 3, f: g.f })); // normalise to index units
-	const faces = fl.map(faceSig);
-	const edges = b.shape.edges.map(e => {
-		const s = edgeSig(e),
-			n = s.t === 'LINE' ? 1 : Math.round(Math.min(64, Math.max(12, 32 / meshQ))),
+	const mesh = kernel.mesh(b.shape, tol, Math.min(0.6, 0.25 * meshQ), meshQ !== lastMeshQ);
+	const faces = kernel.faces(b.shape).map(({ c, n, t }) => ({ c, n, t }));
+	const edges = kernel.edges(b.shape).map(e => {
+		const n = e.t === 'LINE' ? 1 : Math.round(Math.min(64, Math.max(12, 32 / meshQ))),
 			pts = [];
-		for (let i = 0; i <= n; i++) pts.push(...toArray(e.pointAt(i / n)));
-		return { ...s, pts };
+		for (let i = 0; i <= n; i++) pts.push(...kernel.edgePoint(e, i / n));
+		return { a: e.a, b: e.b, m: e.m, t: e.t, pts };
 	});
-	return { id: b.id, name: b.name, pos, nor, idx, groups, faces, edges };
+	return { id: b.id, name: b.name, ...mesh, faces, edges };
 }
 // mesh all bodies with a tolerance suited to the model size; bodies the page already shows (have: id → key) are only named
 function outBodies(bodies, have = {}) {
@@ -3308,19 +3264,13 @@ function outBodies(bodies, have = {}) {
 }
 // buffers that can be moved (not copied) back to the page
 const transferables = list => list.flatMap(b => (b.same ? [] : [b.pos.buffer, b.nor.buffer, b.idx.buffer]));
-// copy / free bodies (OpenCascade memory is freed by hand)
-const cloneBodies = bs => bs.map(b => ({ ...b, shape: b.shape.clone() }));
-const freeBodies = bs =>
-	bs.forEach(b => {
-		try {
-			b.shape.delete();
-		} catch {}
-	});
+const cloneBodies = bs => bs.map(b => ({ ...b, shape: copyOf(b.shape) }));
+const freeBodies = bs => bs.forEach(b => free(b.shape));
 
 // This build of OpenCascade reports a failed operation only as a number: an internal address that
 // changes every run and means nothing to a user. Such a report becomes a sentence naming the
 // feature and what usually fixes it.
-const kernelFailed = m => /^\s*\d+\s*$/.test(m);
+const kernelFailed = m => /^\s*\d+\s*$|10033\d|\bboom\b|BRep/i.test(m);
 const FAIL_HINT = {
 	extrude: 'check the profile and the distance',
 	revolve: 'make sure the axis does not cross the profile',
@@ -3340,10 +3290,10 @@ function featureError(f, e) {
 	const name = NAMES[f.kind] || f.kind[0].toUpperCase() + f.kind.slice(1);
 	return `${name} failed: the geometry kernel could not build it` + (FAIL_HINT[f.kind] ? ` — ${FAIL_HINT[f.kind]}` : '');
 }
-// errors after which OpenCascade can't be trusted any more (it aborted, or ran out of memory): the page restarts us
+// errors after which a kernel can't be trusted any more (it aborted, or ran out of memory): the page restarts us
 const isFatal = e =>
 	e instanceof WebAssembly.RuntimeError ||
-	/abort|out of bounds|unreachable|out of memory|\boom\b/i.test(String((e && e.message) || e));
+	/abort|out of bounds|unreachable|out of ?memory|\boom\b|kernel stopped/i.test(String((e && e.message) || e));
 // A copy of the bodies is kept only every CHECK steps, plus where the next rebuild is likely to
 // start (the end of the unchanged steps, the end of the history, and the bodies shown for picking).
 // A rebuild starts from the nearest copy and replays the few unchanged steps after it, so memory
@@ -3389,7 +3339,8 @@ function build(msg) {
 	for (let k = j + 1; k < feats.length; k++) {
 		const f = feats[k];
 		let s;
-		const before = cloneBodies(bodies);
+		const before = cloneBodies(bodies),
+			t0 = performance.now();
 		curKey = keys[k];
 		try {
 			const w = applyFeature(bodies, f);
@@ -3401,6 +3352,7 @@ function build(msg) {
 			bodies = before;
 			s = { id: f.id, ok: false, err: featureError(f, e) };
 		}
+		s.ms = performance.now() - t0;
 		if (k >= i) {
 			st.push(s);
 			cache[k] = { key: keys[k], st: s, planes: { ...planes } };
@@ -3414,10 +3366,15 @@ function build(msg) {
 			delete cache[k].bodies;
 		}
 	finalBodies = bodies;
-	const out = { type: 'built', id: msg.id, status: st, bodies: outBodies(bodies, have), planes, refs: refPos };
-	try {
-		out.mem = replicad.getOC().HEAPU8.length; // the kernel's memory, for the resource monitor
-	} catch {}
+	const ms = st.reduce((sum, s) => sum + s.ms, 0); // modelling time of the whole history, cached steps included
+	kernel.tidy?.([
+		...bodies,
+		...cache.flatMap(c => c.bodies || []),
+		...faceSolids.values(),
+		...[...stepParts.values()].flatMap(p => p.solids)
+	]);
+	const out = { type: 'built', id: msg.id, status: st, bodies: outBodies(bodies, have), planes, refs: refPos, ms };
+	out.mem = kernel.memory?.(); // for the resource monitor
 	if (pi >= 0 && prevMesh?.id === previewId && prevMesh.key === keys[pi]) {
 		const { op, pos, nor, idx } = prevMesh;
 		out.tool = { op, pos: new Float32Array(pos), nor: new Float32Array(nor), idx: new Uint32Array(idx) };
@@ -3436,21 +3393,21 @@ function build(msg) {
 async function exportSTEP(msg) {
 	const bs = msg.ids ? finalBodies.filter(b => msg.ids.includes(b.id)) : finalBodies;
 	if (!bs.length) throw new Error('Nothing to export');
-	let blob;
-	try {
-		blob = replicad.exportSTEP(bs.map(b => ({ shape: b.shape, name: b.name })));
-	} catch {
-		blob = (bs.length === 1 ? bs[0].shape : replicad.makeCompound(bs.map(b => b.shape))).blobSTEP();
-	}
-	if (blob && blob.then) blob = await blob;
-	const buf = await blob.arrayBuffer();
+	const buf = await kernel.writeStep(bs.map(b => ({ shape: b.shape, name: b.name })));
 	postMessage({ type: 'step', id: msg.id, buf }, [buf]);
 }
 
 onmessage = async ev => {
 	const msg = ev.data;
 	try {
-		if (msg.type === 'build') build(msg);
+		if (msg.type === 'start') {
+			try {
+				kernel = await connect(msg.files, msg.sources);
+				postMessage({ type: 'ready', version: kernel.version, from: kernel.from });
+			} catch (e) {
+				postMessage({ type: 'fail', err: String((e && e.message) || e) });
+			}
+		} else if (msg.type === 'build') build(msg);
 		else if (msg.type === 'step') await exportSTEP(msg);
 		else if (msg.type === 'readstep') postMessage({ type: 'parts', id: msg.id, n: readStep(msg.key, msg.text).solids.length });
 	} catch (e) {
@@ -3461,7 +3418,241 @@ onmessage = async ev => {
 		});
 	}
 };
-loadKernel();
+</script>
+<script type="text/plain" id="occt-src">// Connector for Open Cascade (through replicad). What a connector must offer is described in the worker above.
+// files: the library files from the kernel's folder (name → ArrayBuffer), if there; sources: other places to load them from.
+async (files, sources) => {
+	let replicad = null,
+		OC = null,
+		from = '',
+		err = null;
+	const url = (name, type) => URL.createObjectURL(new Blob([files[name]], { type }));
+	if (files['replicad_single.wasm'])
+		sources = [
+			{
+				from: 'local',
+				oc: url('replicad_single.js', 'text/javascript'),
+				wasm: url('replicad_single.wasm', 'application/wasm'),
+				rep: url('replicad.js', 'text/javascript')
+			},
+			...sources
+		];
+	// the first source that works; self-test before use
+	for (const c of sources) {
+		try {
+			const ocMod = await import(c.oc);
+			OC = await ocMod.default({ locateFile: () => c.wasm });
+			const rep = await import(c.rep);
+			rep.setOC(OC);
+			const t = rep.makeBox([0, 0, 0], [1, 1, 1]);
+			t.mesh({ tolerance: 0.1, angularTolerance: 0.5 });
+			t.edges[0].pointAt(0.5);
+			t.faces[0].center;
+			replicad = rep;
+			from = c.from;
+			break;
+		} catch (e) {
+			err = e;
+			console.warn('kernel candidate failed', c, e && e.message);
+		}
+	}
+	if (!replicad) throw err || new Error('No kernel files');
+
+	const revSegs = segs =>
+		segs
+			.slice()
+			.reverse()
+			.map(s => ({ ...s, p: s.q, q: s.p, ...(s.k ? { k: [...s.k].reverse() } : {}) }));
+	// closed wire from line / arc / spline segments
+	const makeWire = segs =>
+		replicad.assembleWire(
+			segs.map(s =>
+				s.t === 'l'
+					? replicad.makeLine(s.p, s.q)
+					: s.t === 's'
+					  ? replicad.makeBSplineApproximation([s.p, ...(s.k || []), s.q])
+					  : replicad.makeThreePointArc(s.p, s.m, s.q)
+			)
+		);
+	const volume = s => replicad.measureVolume(s);
+	const negative = s => {
+		try {
+			return volume(s) < 0;
+		} catch {
+			return false;
+		}
+	};
+	const isEmpty = shape => shape.faces.length === 0;
+	// solid from one closed loop (flips the loop if it came out inside-out)
+	const solidFrom = (segs, mk) => {
+		const s = mk(replicad.makeFace(makeWire(segs)));
+		return negative(s) ? mk(replicad.makeFace(makeWire(revSegs(segs)))) : s;
+	};
+	// solid from profiles: outer loops minus holes, fused
+	const fromProfiles = (profiles, mk) =>
+		profiles
+			.map(r => r.holes.reduce((s, h) => s.cut(solidFrom(revSegs(h), mk)), solidFrom(r.outer, mk)))
+			.reduce((a, b) => a.fuse(b));
+	const extrusion = v => face => replicad.basicFaceExtrusion(face, new replicad.Vector(v));
+	const edges = shape =>
+		shape.edges.map(e => ({
+			a: toArray(e.startPoint),
+			b: toArray(e.endPoint),
+			m: toArray(e.pointAt(0.5)),
+			t: e.geomType,
+			e
+		}));
+	const faces = shape =>
+		shape.faces.map(f => {
+			let n = [0, 0, 0];
+			try {
+				n = toArray(f.normalAt());
+			} catch {}
+			return { c: toArray(f.center), n, t: f.geomType, f };
+		});
+	const bounds = shape => shape.boundingBox.bounds;
+	// replicad asks for edges / faces through filters: recognise ours by their position
+	const near = (list, shape) => {
+		const [lo, hi] = bounds(shape),
+			tol = 1e-5 * dist3(lo, hi) + 1e-7;
+		return p => list.some(q => dist3(q, toArray(p)) < tol);
+	};
+	const blend = kind => (shape, es, r) => {
+		const at = near(
+				es.map(e => e.m),
+				shape
+			),
+			pick = e => at(e.pointAt(0.5));
+		try {
+			return shape[kind](e => (pick(e) ? r : null));
+		} catch {
+			return shape[kind](r, ef => ef.when(({ element }) => pick(element))); // finder filters receive { element, normal }
+		}
+	};
+	return {
+		version: from === 'local' ? 'local' : 'web',
+		from,
+		extrude: (profiles, v) => fromProfiles(profiles, extrusion(v)),
+		revolve: (profiles, o, d, angle) =>
+			fromProfiles(profiles, face => replicad.revolution(face, o, d, angle)),
+		// (shape transforms replace their receiver, so a copy is moved)
+		extrudeFace: ({ f }, v, shift) => extrusion(v)(shift ? f.clone().translate(shift) : f),
+		revolveFace: ({ f }, o, d, angle) => replicad.revolution(f, o, d, angle),
+		sweep(loops, pts) {
+			const lines = pts.slice(1).map((p, i) => replicad.makeLine(pts[i], p)),
+				spine = replicad.assembleWire(lines);
+			return loops
+				.map(l => replicad.genericSweep(makeWire(l), spine, { transitionMode: 'round' }))
+				.reduce((a, b) => a.fuse(b));
+		},
+		loft: (loops, ruled) => replicad.loft(loops.map(makeWire), { ruled }),
+		fuse: (a, b) => a.fuse(b),
+		cut: (a, b) => a.cut(b),
+		common: (a, b) => a.intersect(b),
+		// replicad's simplify() uses Open Cascade's tightest tolerance, which misses faces left a
+		// rounding error apart (a join's two front faces): 1e-5 mm still tells real steps apart
+		unify(shape) {
+			try {
+				const up = new OC.ShapeUpgrade_UnifySameDomain_2(shape.wrapped, true, true, false);
+				up.SetLinearTolerance(1e-5);
+				up.SetAngularTolerance(1e-6);
+				up.Build();
+				const u = replicad.cast(up.Shape());
+				up.delete();
+				if (!isEmpty(u)) {
+					shape.delete();
+					return u;
+				}
+			} catch {}
+			return shape;
+		},
+		fillet: blend('fillet'),
+		chamfer: blend('chamfer'),
+		shell(shape, fs, t) {
+			const at = near(
+					fs.map(f => f.c),
+					shape
+				),
+				pick = ({ element }) => at(element.center);
+			try {
+				return shape.shell(t, ff => ff.when(pick));
+			} catch {
+				return shape.shell({ thickness: t, filter: new replicad.FaceFinder().when(pick) });
+			}
+		},
+		move: (s, v) => s.clone().translate(v),
+		turn: (s, angle, o, d) => s.clone().rotate(angle, o, d),
+		mirror: (s, o, n) => s.clone().mirror(new replicad.Plane(o, null, n)),
+		compound: shapes => replicad.makeCompound(shapes),
+		edges,
+		faces,
+		edgePoint: (e, t) => toArray(e.e.pointAt(t)),
+		bounds,
+		volume,
+		isEmpty,
+		mesh(shape, tol, angle, again) {
+			// Open Cascade keeps a triangulation the shape already has (a finer one satisfies a coarser request)
+			if (again)
+				try {
+					OC.BRepTools.Clean(shape.wrapped, true);
+				} catch (e) {
+					console.warn('mesh clean', e);
+				}
+			const m = shape.mesh({ tolerance: tol, angularTolerance: angle });
+			// faceGroups tag triangles with the face's hash code; map it to the face's index in shape.faces
+			const fIdx = new Map(shape.faces.map((f, i) => [f.hashCode, i]));
+			let groups = m.faceGroups.map(g => ({ s: g.start, c: g.count, f: fIdx.get(g.faceId) ?? -1 }));
+			const tot = groups.reduce((s, g) => s + g.c, 0);
+			if (tot * 3 === m.triangles.length) groups = groups.map(g => ({ s: g.s * 3, c: g.c * 3, f: g.f })); // normalise to index units
+			return {
+				pos: new Float32Array(m.vertices),
+				nor: new Float32Array(m.normals),
+				idx: new Uint32Array(m.triangles),
+				groups
+			};
+		},
+		readStep(text) {
+			const reader = new OC.STEPControl_Reader_1(),
+				progress = new OC.Message_ProgressRange_1();
+			let shape = null;
+			try {
+				OC.FS.writeFile('/in.step', text);
+				reader.ReadFile('/in.step');
+				reader.TransferRoots(progress);
+				const one = reader.OneShape();
+				if (!one.IsNull()) shape = replicad.cast(one);
+			} catch (e) {
+				if (isFatal(e)) throw e;
+			} finally {
+				OC.FS.unlink('/in.step');
+				reader.delete();
+				progress.delete();
+			}
+			if (!shape || isEmpty(shape)) return { solids: [], extra: false };
+			const count = s => [...replicad.iterTopo(s.wrapped, 'face')].length,
+				solids = [...replicad.iterTopo(shape.wrapped, 'solid')].map(s => replicad.cast(s));
+			if (!solids.length) return { solids: [shape], extra: false };
+			const extra = count(shape) > solids.reduce((n, s) => n + count(s), 0);
+			shape.delete();
+			return { solids, extra };
+		},
+		async writeStep(bodies) {
+			let blob;
+			try {
+				blob = replicad.exportSTEP(bodies);
+			} catch {
+				blob = (
+					bodies.length === 1 ? bodies[0].shape : replicad.makeCompound(bodies.map(b => b.shape))
+				).blobSTEP();
+			}
+			return (await blob).arrayBuffer();
+		},
+		// Open Cascade memory is freed by hand
+		copy: s => s.clone(),
+		free: s => s.delete(),
+		memory: () => OC.HEAPU8.length
+	};
+}
 </script>
 <script type="module">
 /*
@@ -3478,8 +3669,8 @@ loadKernel();
  *   TOOLS        every toolbar tool; each builds its own tool-panel content
  *   UI SHELL     toolbar, panels, model tree, history bar, menus, files,
  *                mouse + keyboard, render loop, start-up
- *   The geometry kernel (OpenCascade via replicad) runs in a Web Worker whose
- *   source is the <script id="worker-src"> block above this one.
+ *   Each geometry kernel runs in a Web Worker: the shared <script id="worker-src"> block above plus the
+ *   kernel's connector (Open Cascade's: <script id="occt-src">; others: folder "geometry kernels").
  *
  * DOCUMENT DATA (this is also the .nano file format, so these names are kept short and stable)
  *   app.doc     { name, feats: [feature], roll: history marker (null = end), seq: id counter }
@@ -5760,6 +5951,42 @@ const worldToSketch = (B, w) => {
 // 4×4 matrix placing sketch geometry on its plane
 const plMatrix = B => new THREE.Matrix4().makeBasis(B.x, B.y, B.n).setPosition(B.o);
 
+const OCCT = 'Open Cascade';
+// a running kernel: its worker with request state, the last build, and the 3D objects of its view
+const newKernel = name => ({
+	name,
+	ready: false,
+	busy: false,
+	want: false, // a build is wanted
+	w: null,
+	cb: {}, // callbacks of one-off requests
+	from: '', // 'local' or 'web'
+	files: null, // the document files it was sent
+	t0: 0, // when the running build was asked for
+	state: 'loading…', // text for the menu and view label; bad: something is wrong
+	bad: false,
+	restarts: [], // times of recent automatic restarts
+	localStatus: new Map(), // errors found before the last build was sent
+	// last build: display bodies, pick bodies, per-feature status, face-sketch planes, where body-linked sketch points are now, modelling time
+	built: { bodies: [], pick: null, status: new Map(), planes: new Map(), refs: {}, ms: 0 },
+	gBodies: new THREE.Group(),
+	gPick: new THREE.Group()
+});
+// everything drawn for bodies, in every view
+const allBodies = () => app.kernels.flatMap(K => K.built.bodies);
+// show / hide bodies as set in the model tree
+const showBodies = () => allBodies().forEach(b => (b.group.visible = !app.hiddenBodies.has(b.id)));
+// where a face sketch or construction plane is, until the kernels say so (null: forget it)
+const setPlane = (id, basis) =>
+	app.kernels.forEach(K => (basis ? K.built.planes.set(id, basis) : K.built.planes.delete(id)));
+// a feature's build result over all kernels: the first problem, naming the kernel if there are several
+function featStatus(id) {
+	const all = app.kernels.map(K => ({ K, st: K.built.status.get(id) })).filter(x => x.st);
+	const worst = all.find(x => !x.st.ok) || all.find(x => x.st.warn) || all[0];
+	if (!worst || worst.K.localStatus.has(id) || all.length < 2) return worst?.st;
+	const named = t => t && `${worst.K.name}: ${t}`;
+	return { ...worst.st, err: named(worst.st.err), warn: named(worst.st.warn) };
+}
 // all application state
 const app = {
 	doc: { name: 'Untitled', feats: [], roll: null, seq: 0 }, // the document (see DOCUMENT DATA at the top)
@@ -5780,10 +6007,14 @@ const app = {
 	undo: [], // document undo snapshots (text)
 	undoLimit: 25, // undo steps kept, for documents and sketches (Settings → Undo steps)
 	redo: [],
-	// geometry worker and its request state; from: 'local' or 'web'; t0: when the running build was asked for
-	kernel: { ready: false, busy: false, want: false, w: null, cb: {}, from: '', t0: 0 },
-	// last build: display bodies, pick bodies, per-feature status, face-sketch planes, where body-linked sketch points are now
-	built: { bodies: [], pick: null, status: new Map(), planes: new Map(), refs: {} },
+	kernels: [], // the running kernels (see newKernel), one view each, side by side
+	active: 0, // the view that is worked in: the one last under the mouse
+	get kernel() {
+		return this.kernels[this.active];
+	},
+	get built() {
+		return this.kernel.built;
+	},
 	hiddenBodies: new Set(), // body ids hidden in the model tree
 	hiddenOrigin: new Set(), // origin items hidden in the model tree ('O', 'X', 'XY', ...)
 	folded: new Set(), // collapsed model-tree folders
@@ -5995,7 +6226,23 @@ function setProjection(p) {
 	savePrefs();
 	requestRender();
 }
-const controls = new OrbitControls(camera, canvas);
+// The views stand side by side in one canvas and share camera, sketches and highlights.
+// paneRect: the active view's rectangle on the page
+const paneWidth = () => canvas.clientWidth / (app.kernels.length || 1);
+const paneRect = () => {
+	const b = canvas.getBoundingClientRect(),
+		w = paneWidth();
+	return new DOMRect(b.left + app.active * w, b.top, w, b.height);
+};
+// the orbit controls work on the canvas, but measure in the active view
+const controlsEl = new Proxy(canvas, {
+	get(el, k) {
+		if (k === 'getBoundingClientRect') return paneRect;
+		const v = el[k];
+		return typeof v === 'function' ? v.bind(el) : v;
+	}
+});
+const controls = new OrbitControls(camera, controlsEl);
 controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
 controls.zoomToCursor = true;
 controls.screenSpacePanning = true;
@@ -6022,13 +6269,13 @@ const fillLight = new THREE.DirectionalLight(0xffffff, 0.35);
 fillLight.position.set(-1, -0.3, 0.4);
 scene.add(camera); // camera-attached lights only work if the camera is in the scene graph
 camera.add(fillLight);
-const gBodies = new THREE.Group(),
-	gSketches = new THREE.Group(),
+const gSketches = new THREE.Group(),
 	gSketch = new THREE.Group(),
 	gPrev = new THREE.Group(),
-	gHighlight = new THREE.Group(),
-	gPick = new THREE.Group();
-scene.add(gBodies, gSketches, gSketch, gPrev, gHighlight, gPick);
+	gHighlight = new THREE.Group();
+scene.add(gSketches, gSketch, gPrev, gHighlight);
+app.kernels = [newKernel(OCCT)]; // until the kernel list is read (findKernels); not started yet
+scene.add(app.kernel.gBodies, app.kernel.gPick);
 gSketch.matrixAutoUpdate = false;
 
 // ground grid + axes
@@ -6279,7 +6526,7 @@ function resize() {
 	const w = viewEl.clientWidth,
 		h = viewEl.clientHeight;
 	renderer.setSize(w, h);
-	persp.aspect = w / h;
+	persp.aspect = paneWidth() / h;
 	camera.updateProjectionMatrix();
 }
 new ResizeObserver(() => {
@@ -6315,8 +6562,8 @@ function viewDir(dir, dist) {
 // bounding box of everything visible (bodies, sketches, active sketch)
 function sceneBox() {
 	const box = new THREE.Box3();
-	gBodies.children.forEach(o => {
-		if (o.visible) box.expandByObject(o);
+	allBodies().forEach(o => {
+		if (o.group.visible) box.expandByObject(o.group);
 	});
 	gSketches.children.forEach(o => {
 		if (o.visible) box.expandByObject(o);
@@ -6331,7 +6578,7 @@ function fitAll(dirOverride) {
 		c = box.getCenter(vec3()),
 		r = Math.max(box.getSize(vec3()).length() / 2, 5);
 	const fov = camera.isOrthographicCamera ? persp.fov : camera.fov;
-	const dist = (r / Math.sin(THREE.MathUtils.degToRad(fov / 2))) * 1.05;
+	const dist = ((r / Math.sin(THREE.MathUtils.degToRad(fov / 2))) * 1.05) / Math.min(1, persp.aspect);
 	const dir = (dirOverride || camera.position.clone().sub(controls.target)).normalize();
 	if (Math.abs(dir.z) > 0.9999) dir.y -= 1e-3;
 	// zoom 1: undo any wheel zoom, so the distance alone sets the fit (in either projection)
@@ -6577,10 +6824,16 @@ const viewCube = (() => {
 const raycaster = new THREE.Raycaster();
 // record the mouse position (pixels and normalised device coords)
 function setMouse(e) {
-	const b = canvas.getBoundingClientRect();
+	// the view under the mouse becomes the active one, except during a drag
+	if (app.kernels.length > 1 && (e.type === 'pointerdown' || !e.buttons)) {
+		const x = (e.clientX - canvas.getBoundingClientRect().left) / paneWidth();
+		setActive(Math.max(0, Math.min(app.kernels.length - 1, Math.floor(x))));
+	}
+	const b = paneRect();
 	app.mouse.x = e.clientX - b.left;
 	app.mouse.y = e.clientY - b.top;
 	app.mouse.ndc.set((app.mouse.x / b.width) * 2 - 1, (-app.mouse.y / b.height) * 2 + 1);
+	app.mouse.x += app.active * b.width; // pixels are counted over the whole canvas, as in toScr
 }
 // ray from the camera through the mouse
 function ray() {
@@ -6591,7 +6844,7 @@ function ray() {
 function toScr(v) {
 	const p = v.clone().project(camera);
 	return {
-		x: ((p.x + 1) / 2) * canvas.clientWidth,
+		x: ((p.x + 1) / 2 + app.active) * paneWidth(),
 		y: ((1 - p.y) / 2) * canvas.clientHeight,
 		behind: p.z > 1
 	};
@@ -6820,17 +7073,28 @@ function pathSpec(ref, list) {
 			pid = fwd ? n.b : n.a;
 		}
 	}
-	const pts = [];
+	const pts = [],
+		B = skBasis(skf),
+		in3 = p => toArray3(sketchToWorld(B, p)),
+		segs = []; // the curves themselves, for kernels that sweep along those
 	for (const { e, fwd } of chain) {
 		const pl = entPoly(skf.data, e);
-		for (const p of fwd ? pl : [...pl].reverse()) {
+		if (!fwd) pl.reverse();
+		const P = pl.map(in3);
+		segs.push({
+			t: { line: 'l', arc: 'a', spline: 's' }[e.type],
+			p: P[0],
+			q: P.at(-1),
+			m: P[P.length >> 1],
+			...(e.type === 'spline' ? { k: P.slice(1, -1) } : {})
+		});
+		for (const p of pl) {
 			const q = pts[pts.length - 1];
 			if (!q || vdist(q, p) > 1e-9) pts.push(p);
 		}
 	}
 	if (pts.length < 2) throw new Error('Path is empty');
-	const B = skBasis(skf);
-	return { pts: pts.map(p => toArray3(sketchToWorld(B, p))) };
+	return { pts: pts.map(in3), segs };
 }
 // turn a feature into the plain description the kernel builds from
 // a sketch on a construction plane needs that plane earlier in the history, and not suppressed
@@ -7180,47 +7444,269 @@ function makeSpecs() {
 }
 
 // ── kernel client ───────────────────────────────────────────────
-function setBusy(b) {
-	$('status-dot').classList.toggle('busy', b);
+// ── choosing kernels ──
+// Kernels live in the folder "geometry kernels" next to this page, one folder each; its file kernels.js lists
+// them, because a page may not look into folders by itself (or the user points at a folder from the kernel menu).
+// They are loaded as scripts, so this also works when the page is opened by double-click. Open Cascade needs no
+// folder: without one it comes from ./kernel/ or the web.
+const KERNEL_DIR = 'geometry kernels';
+// what is known of each kernel: scripts still to load, its connector's source, its library files (name → ArrayBuffer)
+const kernelInfo = new Map([[OCCT, { scripts: [], connect: $('occt-src').textContent, files: {} }]]);
+const infoOf = name =>
+	kernelInfo.get(name) || kernelInfo.set(name, { scripts: [], connect: '', files: {} }).get(name);
+// called by kernels.js: { kernel name: [its scripts] }
+window.nanocadKernels = list => {
+	const known = new Map(kernelInfo);
+	kernelInfo.clear(); // the menu follows the order of the list
+	for (const [name, files] of Object.entries(list)) {
+		if (known.has(name)) kernelInfo.set(name, known.get(name));
+		infoOf(name).scripts = files.map(f => encodeURI(`${KERNEL_DIR}/${name}/${f}`));
+		known.delete(name);
+	}
+	known.forEach((info, name) => kernelInfo.set(name, info));
+};
+// called by a kernel's connector.js ({ connect }) and library.js ({ files: name → gzipped base64 })
+window.nanocadKernel = (name, { connect, files }) => {
+	if (connect) infoOf(name).connect = connect.toString();
+	if (files) Object.assign(infoOf(name).files, files);
+};
+const loadScript = src =>
+	new Promise((resolve, reject) => {
+		const el = document.createElement('script');
+		el.onload = resolve;
+		el.onerror = () => reject(new Error('Could not load ' + decodeURI(src)));
+		el.src = src;
+		document.head.append(el);
+		el.remove();
+	});
+async function unpack(text) {
+	const packed = await fetch('data:application/octet-stream;base64,' + text);
+	return new Response(packed.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
 }
-const KERNEL_VERSION = '0.23.0'; // replicad / OpenCascade build used from the web
-// start the geometry kernel in a worker, telling it where to load OpenCascade + replicad from
-function startKernel() {
-	try {
-		const v = KERNEL_VERSION,
-			cdn = 'https://cdn.jsdelivr.net/npm/';
-		const sources = librarySources(
-			'kernel',
-			{ oc: 'replicad_single.js', wasm: 'replicad_single.wasm', rep: 'replicad.js' },
-			{
-				oc: '8705b7432fa989d6e2e2ec0a58ab0826',
-				wasm: '87c9a1ecb32e69d179dac16c81e0e7bf',
-				rep: '0706057eb0d4c8bd610e0f2624a13f5e'
-			},
-			[
-				{
-					oc: `${cdn}replicad-opencascadejs@${v}/src/replicad_single.js`,
-					wasm: `${cdn}replicad-opencascadejs@${v}/src/replicad_single.wasm`,
-					rep: `${cdn}replicad@${v}/+esm`
-				}
-			]
-		);
-		const src = `const KERNEL_SOURCES = ${JSON.stringify(sources)};\n` + $('worker-src').textContent;
-		const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })), {
-			type: 'module'
+// a kernel's connector and files, loaded when it is first used
+async function loadKernelInfo(name) {
+	const info = infoOf(name);
+	for (const src of info.scripts.splice(0))
+		await loadScript(src).catch(e => {
+			if (name !== OCCT) throw e; // Open Cascade has other places to come from
 		});
-		w.onmessage = ev => onKernel(ev.data);
+	for (const [file, data] of Object.entries(info.files))
+		if (typeof data === 'string') info.files[file] = await unpack(data);
+	if (!info.connect) throw new Error(`No connector.js for ${name}`);
+	return info;
+}
+// at start: read the list, then run the kernels chosen last time
+async function findKernels() {
+	await loadScript(encodeURI(`${KERNEL_DIR}/kernels.js`)).catch(() => {}); // no folder: Open Cascade only
+	const names = (wantedKernels || []).filter(n => kernelInfo.has(n));
+	setKernels(names.length ? names : [OCCT], true);
+}
+// kernels from a folder the user picked: every subfolder with a connector.js or library.js
+$('kernel-folder').addEventListener('change', e => {
+	const found = new Map();
+	for (const f of e.target.files) {
+		const [folder, file] = f.webkitRelativePath.split('/').slice(-2);
+		if (file === 'connector.js' || file === 'library.js')
+			found.set(folder, [...(found.get(folder) || []), URL.createObjectURL(f)]);
+	}
+	e.target.value = '';
+	for (const [name, scripts] of found) Object.assign(infoOf(name), { scripts, files: {} });
+	hint(found.size ? 'Kernels found: ' + [...found.keys()].join(', ') : 'No kernels in that folder');
+	openKernelMenu();
+});
+// run exactly these kernels, each in a view of its own; those already running stay as they are
+function setKernels(names, start) {
+	const old = app.kernels,
+		next = names.map(n => old.find(K => K.name === n) || newKernel(n)),
+		active = Math.max(
+			0,
+			next.findIndex(K => K === app.kernel)
+		);
+	if (old.length && next[active] !== app.kernel) moveSelection(app.kernel.built, next[active].built);
+	old.filter(K => !next.includes(K)).forEach(K => {
+		stopKernel(K);
+		disposeObj(K.gBodies);
+		disposeObj(K.gPick);
+	});
+	app.kernels = next;
+	app.active = active;
+	next.forEach(K => scene.add(K.gBodies, K.gPick));
+	shadowsChanged();
+	if (!start) return;
+	next.filter(K => !K.started).forEach(startKernel);
+	savePrefs();
+	resize();
+	requestRender();
+	refreshHi();
+	renderTree();
+	renderPanel();
+	showBusy();
+}
+// Make another view the active one: picking and the panels then use its kernel's bodies. The model is the same,
+// so what is selected stays selected.
+function setActive(i) {
+	if (i === app.active) return;
+	const from = app.built;
+	app.active = i;
+	app.hover = null;
+	moveSelection(from, app.built);
+	if (app.sk) app.sk.bref = null; // snap to its bodies
+	refreshHi();
+	drawPaneLabels();
+	renderTree();
+	if (app.mode !== 'sketch' && !app.tool?.isFeature) renderPanel(); // show its measurements
+}
+// selected items as found on another kernel's bodies (which number their edges and faces their own way)
+function moveSelection(from, to) {
+	const move = it => {
+		if (!it.body) return it;
+		const of = built => (it.src === 'pick' ? built.pick || [] : built.bodies).find(b => b.id === it.body);
+		const a = of(from),
+			b = of(to);
+		if (!b) return null;
+		if (it.k !== 'edge' && it.k !== 'face') return it;
+		const [lo, hi] = bodyBox(b),
+			tol = 1e-4 * Math.hypot(...lo.map((x, i) => hi[i] - x));
+		const [key, list] = it.k === 'edge' ? ['ei', 'edges'] : ['fi', 'faces'];
+		const x = a?.data[list][it[key]];
+		const i = b.data[list].findIndex(
+			y =>
+				x &&
+				x.t === y.t &&
+				(it.k === 'edge' ? sameEdge(x, y, tol) : sigNear(x.c, y.c, tol) && sigNear(x.n, y.n, 0.1))
+		);
+		return i < 0 ? null : { ...it, [key]: i };
+	};
+	app.sel = app.sel.map(move).filter(Boolean);
+	if (app.tool?.items) app.tool.items = app.tool.items.map(move).filter(Boolean); // measure
+}
+
+// ── kernel menu and view labels ──
+const kernelMenu = $('kernel-menu');
+function openKernelMenu() {
+	const running = name => app.kernels.find(K => K.name === name);
+	kernelMenu.innerHTML =
+		'<div class="menu-hd kernel-head"><span>Geometry kernel</span><span>Side by side</span></div>' +
+		[...kernelInfo.keys()]
+			.map(name => {
+				const K = running(name),
+					n = escapeHtml(name);
+				return `<div class="kernel-row ${K ? 'on' : ''}"><button class="menu-item" data-use="${n}" title="Use only this kernel"><span class="nm">${n}</span><span class="kernel-state ${K?.bad ? 't-err' : ''}">${K ? escapeHtml(K.state) : ''}</span></button><input type="checkbox" data-show="${n}" title="Show in a view of its own" ${K ? 'checked' : ''} ${K && app.kernels.length === 1 ? 'disabled' : ''}></div>`;
+			})
+			.join('') +
+		'<div class="menu-sep"></div><button class="menu-item" data-find title="Look for kernels in a folder on this computer">Choose folder…</button>';
+	kernelMenu.hidden = false;
+	const b = $('status-kernel').getBoundingClientRect();
+	kernelMenu.style.left = Math.max(4, Math.min(b.left, innerWidth - kernelMenu.offsetWidth - 4)) + 'px';
+	kernelMenu.style.top = b.top - kernelMenu.offsetHeight - 6 + 'px';
+}
+kernelMenu.addEventListener('click', e => {
+	const { use, show, find } = e.target.closest('[data-use],[data-show],[data-find]')?.dataset || {};
+	if (use) {
+		hideMenus();
+		setKernels([use], true);
+	} else if (show) {
+		const on = new Set(app.kernels.map(K => K.name));
+		on.has(show) ? on.delete(show) : on.add(show);
+		setKernels(
+			[...kernelInfo.keys()].filter(n => on.has(n)),
+			true
+		);
+		openKernelMenu();
+	} else if (find !== undefined) {
+		hideMenus();
+		$('kernel-folder').click();
+	}
+});
+// status bar, open menu and view labels after a kernel's state changed
+function showKernelState(K, state, bad = false) {
+	Object.assign(K, { state, bad });
+	const all = app.kernels,
+		el = $('status-kernel');
+	const text = x => x.name + (x.ready ? '' : ' ' + x.state);
+	el.textContent = (all.length > 1 ? 'Kernels: ' : 'Kernel: ') + all.map(text).join(' + ');
+	el.className = 'kernel-btn ' + (all.some(x => x.bad) ? 't-err' : all.every(x => x.ready) ? 't-ok' : '');
+	if (!kernelMenu.hidden) openKernelMenu();
+	drawPaneLabels();
+}
+// over each view, when there are several: kernel, build time, what it made, failed features
+function drawPaneLabels() {
+	const all = app.kernels;
+	$('panes').innerHTML =
+		all.length < 2
+			? ''
+			: all
+				  .map((K, i) => {
+					  const { bodies, status, ms } = K.built;
+					  const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+					  const faces = bodies.reduce((n, b) => n + b.data.faces.length, 0),
+						  failed = [...status.values()].filter(s => !s.ok).length;
+					  const info = !K.ready
+						  ? K.state
+						  : `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms · ${count(bodies.length, 'body', 'bodies')} · ${count(faces, 'face', 'faces')}`;
+					  return `<div class="pane ${i === app.active ? 'active' : ''}"><div class="pane-label"><b>${escapeHtml(K.name)}</b> ${escapeHtml(info)}${failed ? ` · <span class="t-err">${failed} failed</span>` : ''}</div></div>`;
+				  })
+				  .join('');
+}
+function showBusy() {
+	$('status-dot').classList.toggle(
+		'busy',
+		app.kernels.some(K => K.busy)
+	);
+}
+
+// ── kernel workers ──
+const KERNEL_VERSION = '0.23.0'; // replicad / Open Cascade build used from the web
+// places Open Cascade can come from when its folder has no library
+function occtSources() {
+	const v = KERNEL_VERSION,
+		cdn = 'https://cdn.jsdelivr.net/npm/';
+	return librarySources(
+		'kernel',
+		{ oc: 'replicad_single.js', wasm: 'replicad_single.wasm', rep: 'replicad.js' },
+		{
+			oc: '8705b7432fa989d6e2e2ec0a58ab0826',
+			wasm: '87c9a1ecb32e69d179dac16c81e0e7bf',
+			rep: '0706057eb0d4c8bd610e0f2624a13f5e'
+		},
+		[
+			{
+				oc: `${cdn}replicad-opencascadejs@${v}/src/replicad_single.js`,
+				wasm: `${cdn}replicad-opencascadejs@${v}/src/replicad_single.wasm`,
+				rep: `${cdn}replicad@${v}/+esm`
+			}
+		]
+	);
+}
+// start a kernel in a worker of its own
+async function startKernel(K) {
+	K.started = true;
+	showKernelState(K, 'loading…');
+	try {
+		const info = await loadKernelInfo(K.name);
+		if (!app.kernels.includes(K)) return; // switched off meanwhile
+		const src = `'use strict';\nconst connect = ${info.connect};\n` + $('worker-src').textContent;
+		// a classic worker, not a module one: Chrome does not run those for a page opened by double-click
+		const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+		w.onmessage = ev => onKernel(K, ev.data);
 		// an error escaping the worker: during loading it never started; once running, it crashed
-		w.onerror = e =>
-			app.kernel.ready
-				? restartKernel(e.message || 'worker error')
-				: kernelFail(e.message || 'worker error');
-		app.kernel.w = w;
+		w.onerror = e => {
+			e.preventDefault(); // dealt with here
+			const msg = e.message || 'worker error';
+			K.ready ? restartKernel(K, msg) : kernelFail(K, msg);
+		};
+		K.w = w;
+		w.postMessage({ type: 'start', files: info.files, sources: K.name === OCCT ? occtSources() : [] });
 	} catch (e) {
-		kernelFail(e.message);
+		kernelFail(K, e.message);
 	}
 }
-// a kernel error message for the user: the kernel reports most failures only as a meaningless
+function stopKernel(K, reason = 'Kernel stopped') {
+	K.w?.terminate();
+	Object.values(K.cb).forEach(cb => cb(reason));
+	Object.assign(K, { w: null, cb: {}, ready: false, busy: false, files: null });
+}
+// a kernel error message for the user: Open Cascade reports most failures only as a meaningless
 // number (an internal address), which is replaced by words
 function friendlyKernelErr(err) {
 	const m = String(err || '').trim();
@@ -7229,72 +7715,67 @@ function friendlyKernelErr(err) {
 	return m;
 }
 // kernel could not load: sketching still works, solids don't
-function kernelFail(msg) {
-	app.kernel.ready = false;
-	app.kernel.busy = false;
-	setBusy(false);
-	const k = $('status-kernel');
-	k.textContent = 'Kernel: offline';
-	k.className = 't-err';
-	k.title = msg;
-	hint(location.protocol === 'file:'
-		? 'Geometry kernel could not load: opening the file directly (file://) blocks its worker. Serve the file over HTTP(S) to enable solids.'
-		: 'Geometry kernel could not load (needs internet on first run). Sketching still works.');
+function kernelFail(K, msg) {
+	stopKernel(K);
+	showBusy();
+	showKernelState(K, 'offline', true);
+	$('status-kernel').title = msg;
+	hint(
+		K.name === OCCT
+			? 'Open Cascade could not load (it needs the folder "geometry kernels" or, on first run, internet). Sketching still works.'
+			: `${K.name} could not load: ${msg}`
+	);
 }
-// If the kernel crashes (e.g. runs out of memory) it is restarted and the model rebuilt. At most two automatic
+// If a kernel crashes (e.g. runs out of memory) it is restarted and the model rebuilt. At most two automatic
 // restarts a minute: a model that crashes it every time would otherwise loop, so after that it waits for a click.
-const kernelRestarts = [];
-function restartKernel(reason) {
-	const K = app.kernel;
-	K.w?.terminate();
-	Object.values(K.cb).forEach(cb => cb('Kernel restarted'));
-	Object.assign(K, { cb: {}, ready: false, busy: false, want: true, files: null });
-	setBusy(false);
+function restartKernel(K, reason) {
+	stopKernel(K, 'Kernel restarted');
+	K.want = true;
+	showBusy();
 	// the new kernel numbers bodies from scratch: forget what we hold so nothing is mistaken for unchanged
-	[...app.built.bodies, ...(app.built.pick || [])].forEach(b => (b.key = null));
-	const now = performance.now(),
-		k = $('status-kernel');
-	while (kernelRestarts.length && now - kernelRestarts[0] > 60000) kernelRestarts.shift();
-	k.title = reason;
-	if (kernelRestarts.length >= 2) {
-		k.textContent = 'Kernel: crashed · click to restart';
-		k.className = 't-err';
+	[...K.built.bodies, ...(K.built.pick || [])].forEach(b => (b.key = null));
+	const now = performance.now();
+	K.restarts = K.restarts.filter(t => now - t <= 60000);
+	$('status-kernel').title = reason;
+	if (K.restarts.length >= 2) {
+		showKernelState(K, 'crashed · click to restart', true);
 		hint(
-			`The geometry kernel keeps crashing on this model (${reason}). Undo the last change or suppress a feature, then click the kernel status.`
+			`${K.name} keeps crashing on this model (${reason}). Undo the last change or suppress a feature, then click the kernel status.`
 		);
 		return;
 	}
-	kernelRestarts.push(now);
-	k.textContent = 'Kernel: restarting…';
-	k.className = '';
-	hint(`Geometry kernel crashed (${reason}): restarting and rebuilding`);
-	startKernel();
+	K.restarts.push(now);
+	startKernel(K);
+	showKernelState(K, 'restarting…');
+	hint(`${K.name} crashed (${reason}): restarting and rebuilding`);
 }
 $('status-kernel').addEventListener('click', () => {
-	if (!/crashed/.test($('status-kernel').textContent)) return;
-	kernelRestarts.length = 0;
-	restartKernel('restart requested');
+	const crashed = app.kernels.filter(K => /crashed/.test(K.state));
+	for (const K of crashed) {
+		K.restarts = [];
+		restartKernel(K, 'restart requested');
+	}
+	if (crashed.length) return;
+	kernelMenu.hidden ? openKernelMenu() : hideMenus();
 });
-let lastLocalStatus = new Map();
-// messages from the kernel worker
-function onKernel(m) {
+// messages from a kernel's worker
+function onKernel(K, m) {
+	if (!app.kernels.includes(K)) return;
 	requestRender();
-	const K = app.kernel;
 	if (m.type === 'ready') {
 		K.ready = true;
-		K.from = m.from; // where the kernel came from: 'local' (files next to this page) or 'web' (CDN)
-		const k = $('status-kernel');
-		k.textContent = 'Kernel: OCCT ' + (m.from === 'local' ? 'local' : KERNEL_VERSION);
-		k.className = 't-ok';
+		K.from = m.from; // 'local' (files next to this page) or 'web' (CDN)
+		showKernelState(K, m.version);
+		$('status-kernel').title = 'Choose the geometry kernel';
 		hint('Ready');
 		requestBuild();
-	} else if (m.type === 'fail') kernelFail(m.err);
-	else if (m.type === 'crashed') restartKernel(m.err);
+	} else if (m.type === 'fail') kernelFail(K, m.err);
+	else if (m.type === 'crashed') restartKernel(K, m.err);
 	else if (m.type === 'built') {
 		K.busy = false;
-		applyBuild(m);
-		pumpKernel();
-		if (!K.busy) setBusy(false);
+		applyBuild(K, m);
+		pumpKernel(K);
+		showBusy();
 	} else if (m.type === 'step' || m.type === 'parts') {
 		const cb = K.cb[m.id];
 		delete K.cb[m.id];
@@ -7305,9 +7786,9 @@ function onKernel(m) {
 		if (cb) cb(m.err);
 		else {
 			K.busy = false;
-			setBusy(false);
-			hint('Kernel error: ' + friendlyKernelErr(m.err));
-			pumpKernel();
+			showBusy();
+			hint(`${K.name} error: ${friendlyKernelErr(m.err)}`);
+			pumpKernel(K);
 		}
 	}
 }
@@ -7315,23 +7796,21 @@ let requestSeq = 0;
 const NO_FILES = {};
 // ask for a rebuild; requests made while one is running are merged
 function requestBuild() {
-	app.kernel.want = true;
-	pumpKernel();
-	if (!app.kernel.ready) {
-		const sp = makeSpecs();
-		applyStatus([], sp.local);
+	for (const K of app.kernels) {
+		K.want = true;
+		pumpKernel(K);
+		if (!K.ready) applyStatus(K, [], makeSpecs().local);
 	}
 }
 // send the next build if one is wanted and the kernel is free
-function pumpKernel() {
-	const K = app.kernel;
+function pumpKernel(K) {
 	if (!K.ready || K.busy || !K.want) return;
 	K.want = false;
 	const sp = makeSpecs();
-	lastLocalStatus = sp.local;
+	K.localStatus = sp.local;
 	K.busy = true;
 	K.t0 = performance.now();
-	setBusy(true);
+	showBusy();
 	// bodies already on screen (display, and pick bodies while editing a fillet / chamfer / shell)
 	const keys = list => Object.fromEntries((list || []).map(b => [b.id, b.key]));
 	// STEP texts can be megabytes: they go only when the kernel doesn't have this document's
@@ -7345,26 +7824,26 @@ function pumpKernel() {
 		feats: sp.feats,
 		pickIndex: sp.pickIndex,
 		preview: app.edit?.f.id,
-		have: keys(app.built.bodies),
-		havePick: keys(app.built.pick),
+		have: keys(K.built.bodies),
+		havePick: keys(K.built.pick),
 		meshQ: app.meshQ
 	});
 }
 // one-off kernel request (e.g. STEP export) as a promise
-function kernelCall(msg) {
+function kernelCall(K, msg) {
 	return new Promise((res, rej) => {
-		if (!app.kernel.ready) return rej(new Error('Kernel not loaded'));
+		if (!K.ready) return rej(new Error('Kernel not loaded'));
 		const id = ++requestSeq;
-		app.kernel.cb[id] = (e, d) => (e ? rej(new Error(e)) : res(d));
-		app.kernel.w.postMessage({ ...msg, id });
+		K.cb[id] = (e, d) => (e ? rej(new Error(e)) : res(d));
+		K.w.postMessage({ ...msg, id });
 	});
 }
 // per-feature build results: kernel results plus errors found before sending
-function applyStatus(st, local) {
+function applyStatus(K, st, local) {
 	const m = new Map();
 	st.forEach(s => m.set(s.id, s));
 	local.forEach((v, k) => m.set(k, v));
-	app.built.status = m;
+	K.built.status = m;
 	markDocDot();
 }
 
@@ -7388,7 +7867,7 @@ function applyGfx(v) {
 	renderer.setPixelRatio(Math.min(devicePixelRatio, low ? 1 : 2));
 	renderer.shadowMap.enabled = keyLight.castShadow = !low;
 	makeGround(); // its shadow catcher is drawn only with shadows
-	for (const b of app.built.bodies) {
+	for (const b of allBodies()) {
 		const old = b.mesh.material,
 			m = bodyMat();
 		Object.assign(m, { transparent: old.transparent, opacity: old.opacity, depthWrite: old.depthWrite });
@@ -7489,48 +7968,58 @@ function reuseBodies(oldList, incoming, pick, group) {
 	return out.filter(Boolean);
 }
 // show a finished build: new bodies, statuses and sketch planes
-function applyBuild(m) {
-	stats.build = performance.now() - app.kernel.t0;
-	if (m.mem) stats.kmem = m.mem;
-	applyStatus(m.status, lastLocalStatus);
+function applyBuild(K, m) {
+	const { built } = K,
+		active = K === app.kernel;
+	K.total = performance.now() - K.t0; // with meshing and sending
+	if (m.mem) K.mem = m.mem;
+	built.ms = m.ms;
+	applyStatus(K, m.status, K.localStatus);
 	let pch = false;
 	Object.entries(m.planes || {}).forEach(([k, v]) => {
-		if (JSON.stringify(app.built.planes.get(k)) !== JSON.stringify(v)) {
-			app.built.planes.set(k, v);
+		if (JSON.stringify(built.planes.get(k)) !== JSON.stringify(v)) {
+			built.planes.set(k, v);
 			pch = true;
 		}
 	});
-	if (pch) renderSketches();
-	app.built.refs = m.refs || {};
-	followBodyRefs(m.refs);
-	if (app.sk) app.sk.bref = null;
+	if (pch && active) renderSketches();
+	built.refs = m.refs || {};
+	if (active) {
+		followBodyRefs(m.refs);
+		if (app.sk) app.sk.bref = null;
+	}
 	// bodies the kernel reports unchanged keep their 3D objects; the rest are rebuilt
-	const had = app.built.bodies.length > 0;
-	app.built.bodies = reuseBodies(app.built.bodies, m.bodies, false, gBodies);
-	app.built.bodies.forEach(o => (o.group.visible = !app.hiddenBodies.has(o.id)));
-	originForBodies(had);
+	const had = built.bodies.length > 0;
+	built.bodies = reuseBodies(built.bodies, m.bodies, false, K.gBodies);
+	showBodies();
+	if (active) originForBodies(had);
 	shadowsChanged();
 	if (m.pick) {
-		app.built.pick = reuseBodies(app.built.pick || [], m.pick, true, gPick);
+		built.pick = reuseBodies(built.pick || [], m.pick, true, K.gPick);
 		// an extrude only measures against these bodies; their pick outlines would just be clutter
 		const show = app.edit?.f.type !== 'extrude';
-		app.built.pick.forEach(o => (o.group.visible = show));
+		built.pick.forEach(o => (o.group.visible = show));
 	} else {
-		(app.built.pick || []).forEach(o => disposeObj(o.group));
-		app.built.pick = null;
+		(built.pick || []).forEach(o => disposeObj(o.group));
+		built.pick = null;
 	}
 	ghostBodies();
+	drawPaneLabels();
+	renderTree();
+	if (!active) {
+		if (app.tool?.isFeature) app.tool.renderPanel?.(); // its message may have changed
+		return;
+	}
 	showToolPreview(app.edit ? m.tool : null);
 	app.sel = app.sel.filter(
-		it => !it.body || app.built.bodies.some(b => b.id === it.body) || it.src === 'pick'
+		it => !it.body || built.bodies.some(b => b.id === it.body) || it.src === 'pick'
 	);
 	refreshHi();
-	renderTree();
 	app.tool?.onBuilt?.();
 	if (app.tool?.isFeature) app.tool.renderPanel?.();
 	// a file just opened or imported, { msg, dir: direction to look from (none: as now) }; want: this build was
 	// asked for before it
-	if (app.opening && !app.kernel.want) {
+	if (app.opening && !K.want) {
 		hint(app.opening.msg);
 		fitAll(app.opening.dir?.clone());
 		app.opening = null;
@@ -8294,7 +8783,7 @@ function exitSketchCommon() {
 function ghostBodies() {
 	requestRender();
 	const g = app.mode === 'sketch';
-	app.built.bodies.forEach(b => {
+	allBodies().forEach(b => {
 		Object.assign(b.mesh.material, { transparent: g, opacity: g ? 0.15 : 1, depthWrite: !g });
 		Object.assign(b.edgesObj.material, { transparent: g, opacity: g ? 0.5 : 1 });
 		b.edgesObj.material.color.setHex(g ? theme('--border-hi') : COLORS.edge);
@@ -13051,7 +13540,7 @@ function createSketchOnFace(it, then) {
 		data: newSketchData(),
 		hidden: false
 	};
-	app.built.planes.set(f.id, fb.basis);
+	setPlane(f.id, fb.basis);
 	enterSketch(f, true, then);
 }
 // Redefine plane (Fusion: Redefine Sketch Plane): move the sketch being edited onto another origin
@@ -13105,8 +13594,8 @@ registerTool({
 			delete f.basis;
 			delete f.face;
 		}
-		if (fb) app.built.planes.set(f.id, fb.basis);
-		else app.built.planes.delete(f.id);
+		if (fb) setPlane(f.id, fb.basis);
+		else setPlane(f.id, null);
 		app.sk.B = skBasis(f);
 		placeSketchView(f, app.sk.B);
 		docChanged();
@@ -13197,7 +13686,7 @@ function bodiesHTML(f) {
 }
 // panel line for the feature's build status
 function statusHTML(f) {
-	const st = app.built.status.get(f.id);
+	const st = featStatus(f.id);
 	if (!app.kernel.ready)
 		return `<div class="warn-msg">Kernel ${app.kernel.w ? 'loading…' : 'offline'} — preview unavailable</div>`;
 	if (!st) return '';
@@ -14084,7 +14573,16 @@ function faceSigOf(b, fi) {
 	return fc ? { body: b.id, c: fc.c, n: fc.n, t: fc.t, box: bodyBox(b) } : null;
 }
 // are two stored points the same?
-const sigNear = (p, q) => p.every((x, i) => Math.abs(x - q[i]) < 1e-6);
+const sigNear = (p, q, tol = 1e-5) => p.every((x, i) => Math.abs(x - q[i]) < tol);
+// the same edge? (kernels may start a full circle at different points: that one goes by centre and radius)
+function sameEdge(x, y, tol) {
+	const near = (p, q) => sigNear(p, q, tol),
+		round = e => e.t === 'CIRCLE' && near(e.a, e.b),
+		centre = e => e.a.map((v, i) => (v + e.m[i]) / 2),
+		r = e => Math.hypot(...e.a.map((v, i) => (v - e.m[i]) / 2));
+	if (round(x) && round(y)) return near(centre(x), centre(y)) && near([r(x)], [r(y)]);
+	return near(x.m, y.m) && ((near(x.a, y.a) && near(x.b, y.b)) || (near(x.a, y.b) && near(x.b, y.a)));
+}
 // The edges that continue smoothly from edge ei0 of a displayed body (its tangent chain), ei0 first:
 // edges meeting end to end whose directions at the shared end run on within a few degrees.
 function tangentChain(b, ei0) {
@@ -14170,7 +14668,7 @@ function edgeTool(def) {
 					const eis = f.chain === false ? [it.ei] : tangentChain(b, it.ei),
 						sigs = eis.map(ei => edgeSigOf({ body: it.body, ei }, true)).filter(Boolean);
 					if (!sigs.length) return;
-					const at = sg => f.edges.findIndex(x => x.body === sg.body && sigNear(x.m, sg.m));
+					const at = sg => f.edges.findIndex(x => x.body === sg.body && sameEdge(x, sg));
 					if (at(sigs[0]) >= 0)
 						sigs.forEach(sg => {
 							const i = at(sg);
@@ -14193,7 +14691,7 @@ function edgeTool(def) {
 					f.edges.forEach(sg => {
 						const b = bodyById(sg.body, true);
 						if (!b) return;
-						const ei = b.edges.findIndex(e => sigNear(e.m, sg.m));
+						const ei = b.edges.findIndex(e => sameEdge(e, sg));
 						if (ei >= 0) out.push([{ k: 'edge', body: sg.body, ei, src: 'pick' }, COLORS.sel]);
 					});
 					return out;
@@ -14573,7 +15071,7 @@ featureTool({
 			if (!fb) return;
 			f.ref = { k: 'face', ...fb.face };
 			f.basis = fb.basis;
-			app.built.planes.set(f.id, fb.basis);
+			setPlane(f.id, fb.basis);
 		}
 	},
 	onBuilt() {
@@ -15119,7 +15617,7 @@ featureTool({
 			data: newSketchData(),
 			hidden: true // shown while the hole is edited; double-click it in the tree to place the points
 		};
-		app.built.planes.set(sk.id, fb.basis);
+		setPlane(sk.id, fb.basis);
 		ed.pre.push(sk);
 		return sk;
 	},
@@ -16135,7 +16633,7 @@ function drawTimeline() {
 			h +=
 				(pending ? item(pending, 'edit') : '') +
 				'<div id="tl-marker" class="tl-marker" title="Drag to roll back history"></div>';
-		const st = app.built.status.get(f.id);
+		const st = featStatus(f.id);
 		h += item(
 			f,
 			[
@@ -16467,7 +16965,7 @@ const setMenuOpen = (m, on) => {
 };
 // close all menus
 function hideMenus() {
-	menuEl.hidden = true;
+	menuEl.hidden = kernelMenu.hidden = true;
 	menuEl._for = null;
 	$$('.menu.open').forEach(m => setMenuOpen(m, false));
 }
@@ -16499,7 +16997,7 @@ function canvasMenu(x, y) {
 			label: 'Show all bodies',
 			fn: () => {
 				app.hiddenBodies.clear();
-				app.built.bodies.forEach(b => (b.group.visible = true));
+				showBodies();
 				shadowsChanged();
 				renderTree();
 			}
@@ -16671,7 +17169,7 @@ $$('.menu').forEach(m =>
 );
 document.addEventListener('pointerdown', e => {
 	// chevron buttons are excluded: their click handler toggles the flyout itself
-	if (!e.target.closest('.menu,#ctx-menu,.tb.chev')) hideMenus();
+	if (!e.target.closest('.menu,#ctx-menu,#kernel-menu,#status-kernel,.tb.chev')) hideMenus();
 	if (!e.target.closest('#search-container')) $('search-results').hidden = true;
 });
 $$('.modal').forEach(m => {
@@ -16723,7 +17221,7 @@ function setTheme(t) {
 	makeGround(); // grid and shadow catcher, rebuilt in the new colours
 	viewCube.retheme();
 	originMarks.O.userData.base = theme('--text');
-	app.built.bodies.forEach(b => b.mesh.material.color.setHex(COLORS.body));
+	allBodies().forEach(b => b.mesh.material.color.setHex(COLORS.body));
 	ghostBodies(); // edge ink (and the see-through look while sketching)
 	if (app.sk) {
 		app.sk._grid = null; // the sketch grid is rebuilt in the new colours
@@ -16770,7 +17268,7 @@ function applyPrefs() {
 		requestBuild(); // re-mesh the bodies
 	}
 	app.showEdges = $('pref-edges').checked;
-	gBodies.traverse(o => o.userData.bodyEdges && (o.visible = app.showEdges));
+	app.kernels.forEach(K => K.gBodies.traverse(o => o.userData.bodyEdges && (o.visible = app.showEdges)));
 	app.dp = $('pref-dp').value === 'auto' ? undefined : +$('pref-dp').value;
 	app.openView = $('pref-view').value in VIEWS ? $('pref-view').value : 'home';
 	if ($('pref-proj').value !== app.projection) setProjection($('pref-proj').value);
@@ -16824,7 +17322,8 @@ function savePrefs() {
 				orbit: $('pref-orbit').value,
 				zoomRev: $('pref-zoomrev').checked,
 				zoomCursor: $('pref-zoomcur').checked,
-				monitor: $('pref-monitor').checked
+				monitor: $('pref-monitor').checked,
+				kernels: app.kernels.map(K => K.name)
 			})
 		);
 	} catch {}
@@ -16882,6 +17381,7 @@ function applyMouse(k) {
 	controls.mouseButtons = { LEFT, MIDDLE, RIGHT };
 	$('pref-mouse-note').textContent = note + ' · wheel zooms';
 }
+let wantedKernels = null; // kernels chosen last time
 try {
 	const p = JSON.parse(localStorage.getItem('nanocad.prefs') || 'null');
 	if (p) {
@@ -16908,6 +17408,7 @@ try {
 		app.hiddenOrigin = new Set(
 			p.hiddenOrigin || p.hiddenPlanes || (p.planes === false ? ['XY', 'XZ', 'YZ'] : [])
 		); // older saves: planes only
+		wantedKernels = p.kernels;
 	}
 } catch {}
 // View menu tick for the ground placement
@@ -16923,7 +17424,7 @@ applyToolbarStyle();
 let justSaved = false;
 function markDocDot() {
 	const ed = app.edit?.isNew && app.edit.f.id, // a feature still being made is not an error yet
-		err = [...app.built.status.values()].some(st => st && st.ok === false && st.id !== ed),
+		err = app.kernels.some(K => [...K.built.status.values()].some(st => st && st.ok === false && st.id !== ed)),
 		k = err ? 'err' : app.dirty ? 'dirty' : justSaved ? 'saved' : '';
 	$('doc-dot').className = 'doc-dot ' + k;
 	$('doc-dot').title = {
@@ -17360,17 +17861,22 @@ async function readStepFile(file, verb, use) {
 	if (file.size > STEP_MAX) return hint('File too large');
 	if (!app.kernel.ready) return hint('STEP files need the geometry kernel, which has not loaded');
 	hint(`${verb} ${file.name}…`);
-	setBusy(true);
+	const K = app.kernel;
+	K.busy = true; // it reads the file before anything else
+	showBusy();
 	try {
 		const text = await file.text();
 		if (!text.trimStart().startsWith('ISO-10303-21')) throw new Error('not a STEP file');
 		const key = Date.now().toString(36) + Math.random().toString(36).slice(2, 8), // unlike any other document's
-			n = await kernelCall({ type: 'readstep', key, text });
+			n = await kernelCall(K, { type: 'readstep', key, text });
+		K.busy = false;
 		use({ key, text, name: file.name.replace(/\.\w+$/, ''), count: `${n} ${n === 1 ? 'body' : 'bodies'}` });
 	} catch (e) {
+		K.busy = false;
 		hint(`${file.name}: ${friendlyKernelErr(e.message)}`);
 	}
-	if (!app.kernel.busy) setBusy(false);
+	pumpKernel(K);
+	showBusy();
 }
 // open a STEP file as a new document
 const openStep = file =>
@@ -17479,7 +17985,7 @@ function openDoc(doc, units, msg) {
 		flushRefresh(); // draw now, so a problem shows up here and not later
 	};
 	// the old bodies go now: a large model takes a while to build, and they would pass for it
-	app.built.bodies = reuseBodies(app.built.bodies, [], false, gBodies);
+	app.kernels.forEach(K => (K.built.bodies = reuseBodies(K.built.bodies, [], false, K.gBodies)));
 	try {
 		use(doc, units, [], [], false, []);
 	} catch (e) {
@@ -17497,13 +18003,15 @@ function openDoc(doc, units, msg) {
 }
 // export visible bodies as STEP, STL or 3MF
 async function exportFile(kind) {
+	const K = app.kernel,
+		by = app.kernels.length > 1 ? ` (${K.name})` : ''; // side by side: from the active view
 	const bodies = app.built.bodies.filter(b => b.group.visible);
 	if (!bodies.length) return hint('Nothing to export');
 	if (kind === 'step') {
 		try {
 			hint('Exporting STEP…');
-			const buf = await kernelCall({ type: 'step', ids: bodies.map(b => b.id) }); // hidden bodies stay out
-			if (await download(safeName() + '.step', buf, 'application/step')) hint('Exported STEP');
+			const buf = await kernelCall(K, { type: 'step', ids: bodies.map(b => b.id) }); // hidden bodies stay out
+			if (await download(safeName() + '.step', buf, 'application/step')) hint('Exported STEP' + by);
 		} catch (e) {
 			hint('STEP export failed: ' + friendlyKernelErr(e.message));
 		}
@@ -17514,7 +18022,7 @@ async function exportFile(kind) {
 		kind === 'stl'
 			? await download(safeName() + '.stl', encodeSTL(meshes), 'model/stl')
 			: await download(safeName() + '.3mf', encode3MF(meshes), 'model/3mf');
-	if (ok) hint('Exported ' + kind.toUpperCase());
+	if (ok) hint('Exported ' + kind.toUpperCase() + by);
 }
 
 // ── navigation bar ──────────────────────────────────────────────
@@ -17557,7 +18065,7 @@ function lookAtSel(it = app.sel[0]) {
 }
 // zoom window: the dragged box (client pixels) fills the view
 function zoomToBox(x0, y0, x1, y1) {
-	const r = canvas.getBoundingClientRect(),
+	const r = paneRect(),
 		w = Math.abs(x1 - x0),
 		h = Math.abs(y1 - y0);
 	if (w < 4 || h < 4) return;
@@ -17945,11 +18453,12 @@ function resMonitor(on) {
 					['Graphics', LOW_POWER ? 'Low' : 'High'],
 					'Memory',
 					['Page', mem ? `${mb(mem.usedJSHeapSize)} / ${mb(mem.jsHeapSizeLimit)}` : 'n/a'],
-					['Kernel', stats.kmem ? mb(stats.kmem) : '—'],
+					['Kernel', K.mem ? mb(K.mem) : '—'],
 					['GPU objects', `${info.geometries} geo · ${info.textures} tex`],
 					'Model',
 					['Kernel status', !K.ready ? 'loading' : K.busy ? 'building…' : 'idle'],
-					['Last rebuild', stats.build ? stats.build.toFixed(0) + ' ms' : '—'],
+					['Last rebuild', K.total ? K.total.toFixed(0) + ' ms' : '—'],
+					...(app.kernels.length > 1 ? [['Kernel shown', K.name]] : []),
 					['Features', feats.filter(f => f.type !== 'sketch').length],
 					['Sketches', feats.filter(f => f.type === 'sketch').length],
 					['Errors', errs ? `<span style="color:var(--err)">${errs}</span>` : 0],
@@ -18015,7 +18524,18 @@ function loop(t) {
 	if (app.mode === 'sketch') gSketch.traverse(toScreen);
 	const t0 = performance.now();
 	renderer.info.reset();
-	renderer.render(scene, camera);
+	const all = app.kernels,
+		w = paneWidth(),
+		shade = all.length > 1 && !LOW_POWER; // each view has bodies, and so shadows, of its own
+	all.forEach((K, i) => {
+		all.forEach(x => (x.gBodies.visible = x.gPick.visible = x === K));
+		if (shade) renderer.shadowMap.needsUpdate = true;
+		renderer.setViewport(i * w, 0, w, canvas.clientHeight);
+		renderer.setScissor(i * w, 0, w, canvas.clientHeight);
+		renderer.setScissorTest(true);
+		renderer.render(scene, camera);
+	});
+	renderer.setScissorTest(false);
 	stats.tris = renderer.info.render.triangles; // the model view's, before the view cube adds its own
 	stats.calls = renderer.info.render.calls;
 	stats.lines = renderer.info.render.lines;
@@ -18038,7 +18558,7 @@ camera.position.copy(VIEWS[app.openView].clone().normalize().multiplyScalar(260)
 controls.target.set(0, 0, 0);
 $('loading').remove();
 requestRender(); // draws the first frame, then the loop parks itself until input
-startKernel();
+findKernels();
 hint('Ready — click Sketch (or a plane) to begin. Right-click for options.');
 addEventListener('beforeunload', e => {
 	if (app.dirty) {
@@ -18069,7 +18589,8 @@ window.nanocad = {
 	readNano,
 	threeFrom,
 	refreshCount,
-	restartKernel,
+	restartKernel: reason => restartKernel(app.kernel, reason),
+	setKernels: names => setKernels(names, true),
 	openText
 }; // a handle for automated tests and the browser console (the app itself never uses it)
 </script>
