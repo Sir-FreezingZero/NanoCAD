@@ -2487,7 +2487,7 @@ body {
    P project body edges (click a face for all its edges) · I mirror · X construction · D dimension ·
    E extrude / Q revolve (finish the sketch first).<br>
    <b>Modelling:</b> S sketch · E extrude · Q revolve · W sweep · O loft · I mirror · Y linear pattern ·
-   G fillet · H chamfer · X split body · M measure.<br><br>
+   G fillet · H chamfer · X split body · B boolean · M measure.<br><br>
    The Arc tool's chevron switches between 3 Point, Centre and Tangent modes; a tangent arc continues
    smoothly from the line or arc that ends at the first picked point.
    The Sketch Fillet tool (U) rounds or bevels the corner where two lines meet — type the size as digits
@@ -3227,6 +3227,50 @@ function splitBodies(bodies, f, warn) {
 	if (missed.length === mine.length) throw new Error('Nothing was split: the splitter does not pass through ' + missed.join(', '));
 	if (missed.length) warn.note = 'Not split: ' + missed.join(', ');
 }
+// ── booleans between bodies ──
+// op 'join': f.target become one body; 'int': what they all share; 'cut': f.tools are taken out of every one of
+// f.target. The first (or cut) body keeps its name and id; the others go, unless f.keep
+function booleanBodies(bodies, f, warn) {
+	const find = ids =>
+		ids.map(id => {
+			const b = bodies.find(x => x.id === id);
+			if (!b) throw new Error('A picked body is missing');
+			return b;
+		});
+	const target = find(f.target),
+		tools = f.op === 'cut' ? find(f.tools) : target.slice(1);
+	if (f.op === 'cut') {
+		const idle = [];
+		for (const b of target) {
+			const v0 = volumeOf(b.shape);
+			let shape = b.shape;
+			for (const t of tools) {
+				shape = kernel.cut(shape, t.shape);
+				if (isEmpty(shape)) throw new Error(`Nothing would be left of ${b.name}`);
+			}
+			if (v0 - volumeOf(shape) > 1e-9 * Math.abs(v0)) setShape(b, unify(shape));
+			else idle.push(b.name);
+		}
+		if (idle.length === target.length) throw new Error('Nothing was removed: the bodies do not overlap');
+		if (idle.length) warn.note = 'Not reached: ' + idle.join(', ');
+	} else {
+		const first = target[0];
+		let shape = first.shape;
+		for (const t of tools) {
+			shape = f.op === 'join' ? kernel.fuse(shape, t.shape) : kernel.common(shape, t.shape);
+			if (isEmpty(shape)) throw new Error('These bodies have no part in common');
+		}
+		// how many pieces there were, if none touched another
+		const apart = target.reduce((n, b) => n + kernel.solids(b.shape).length, 0);
+		setShape(first, unify(shape));
+		if (f.op === 'join' && kernel.solids(first.shape).length === apart) warn.note = 'These bodies do not touch: they are one body in separate pieces';
+	}
+	if (f.keep) return;
+	for (const t of tools) {
+		bodies.splice(bodies.indexOf(t), 1);
+		free(t.shape);
+	}
+}
 // STEP files of the document (key → text) and their parts once read (key → { solids: [{ shape }], extra }); reading is the
 // slow step, so it is done once per file
 let stepFiles = {};
@@ -3346,6 +3390,8 @@ function applyFeature(bodies, f) {
 			});
 	} else if (f.kind === 'split') {
 		splitBodies(bodies, f, warn);
+	} else if (f.kind === 'boolean') {
+		booleanBodies(bodies, f, warn);
 	} else if (f.kind === 'patternl' || f.kind === 'patternc') {
 		// the copies' moves: along two directions (an origin axis or a picked straight edge: v1, v2), or
 		// turns about an axis (an origin axis, or a picked edge's line / circle axis: o, v)
@@ -3475,11 +3521,12 @@ const FAIL_HINT = {
 	loft: 'try sections of similar shape',
 	mirror: 'try another plane',
 	split: 'move the splitter a little, or split with something else',
+	boolean: 'move one of the bodies a little, or combine fewer at once',
 	patternl: 'try fewer copies or a larger spacing',
 	patternc: 'try fewer copies',
 	hole: 'try a smaller diameter'
 };
-const NAMES = { split: 'Split', patternl: 'Linear pattern', patternc: 'Circular pattern' };
+const NAMES = { boolean: 'Boolean', split: 'Split', patternl: 'Linear pattern', patternc: 'Circular pattern' };
 function featureError(f, e) {
 	const m = String((e && e.message) || e);
 	if (!kernelFailed(m)) return m.slice(0, 200);
@@ -3919,6 +3966,7 @@ async (files, sources) => {
  *                 flip, op, target }
  *     split     { target: [body ids], by: [{k: 'plane', name} | {k: 'face', ...face signature} | {k: 'body', body} |
  *                 {k: 'curve', sk, ent}], keep: 'both'|'first'|'second' }
+ *     boolean   { op: 'join'|'cut'|'int', target: [body ids], tools: [body ids] (cut), keep: keep the other bodies }
  *     sweep     { sketch, pts, path: {sk, ent}, op, target } · loft { profs: [{sk, p}], ruled, op, target }
  *     fillet / chamfer  { edges: [edge reference], r / d, chain: tangent chain on }
  *     shell     { faces: [face reference], t: thickness, out: grow outwards }
@@ -7170,6 +7218,7 @@ const FEAT_ICONS = {
 	sweep: 'sweep',
 	loft: 'loft',
 	split: 'split',
+	boolean: 'boolean',
 	mirror: 'mirror3',
 	patternl: 'patternL',
 	patternc: 'patternC',
@@ -7262,6 +7311,7 @@ const nextName = type => {
 		sweep: 'Sweep',
 		loft: 'Loft',
 		split: 'Split',
+		boolean: 'Boolean',
 		mirror: 'Mirror',
 		patternl: 'LinPattern',
 		patternc: 'CircPattern',
@@ -7521,6 +7571,14 @@ function resolveSpec(f, list) {
 		}
 		return { kind: 'mirror', id: f.id, pl, target: f.target, ...mirrorFeats(f, list) };
 	}
+	if (f.type === 'boolean') {
+		const { op, target, tools } = f;
+		if (op === 'cut') {
+			if (!target.length) throw new Error('Pick the body to cut');
+			if (!tools.length) throw new Error('Pick the tool body');
+		} else if (target.length < 2) throw new Error('Pick two or more bodies');
+		return { kind: 'boolean', id: f.id, op, target, tools: op === 'cut' ? tools : [], keep: !!f.keep };
+	}
 	if (f.type === 'split') {
 		if (!f.target?.length) throw new Error('Pick the bodies to split');
 		if (!f.by?.length) throw new Error('Pick what to split with');
@@ -7713,7 +7771,7 @@ function makeSpecs() {
 	// features whose editing needs the bodies as they were before them: picking references,
 	// or an extrude measuring "up to next" / "through all" (which must not measure itself)
 	const wantsPick = f =>
-		['fillet', 'chamfer', 'shell', 'mirror', 'hole', 'split'].includes(f.type) ||
+		['fillet', 'chamfer', 'shell', 'mirror', 'hole', 'split', 'boolean'].includes(f.type) ||
 		(f.type === 'extrude' && (['next', 'all', 'allb', 'vertex'].includes(f.side) || f.faces?.length > 0));
 	for (const f of list) {
 		if (f.sup) continue;
@@ -10861,6 +10919,7 @@ const ICONS = {
 	loft: '<ellipse cx="12" cy="18" rx="8.5" ry="2.8"/><path d="M8 5.5h8"/><path d="M3.5 18L8 5.5M20.5 18L16 5.5"/>',
 	cplane: '<path d="M3.5 19l4-4h13l-4 4z" stroke-dasharray="2 2.4"/><path d="M3.5 9.5l4-4h13l-4 4z"/><path d="M12 16V11M10 13l2-2 2 2"/>',
 	split: '<path d="M3.5 8h6v12h-6z"/><path d="M14.5 4h6v12h-6z"/><path d="M12 2.5v19" stroke-dasharray="2 2.4"/>',
+	boolean: '<path d="M3.5 3.5h11v11h-11z"/><path d="M9.5 14.5v6h11v-11h-6"/><path d="M9.5 14.5v-5h5" stroke-dasharray="2 2.4"/>',
 	mirror3: '<path d="M12 3v18" stroke-dasharray="2 2.4"/><path d="M9.5 6.5L3.5 9.5v9l6-3z"/><path d="M14.5 6.5l6 3v9l-6-3z"/>',
 	hole: '<path d="M3.5 11L12 6.5l8.5 4.5L12 15.5z"/><path d="M3.5 11v3.5L12 19l8.5-4.5V11"/><ellipse cx="12" cy="11" rx="3.4" ry="1.8"/><path d="M8.6 11v2.6M15.4 11v2.6"/>',
 	// model tree
@@ -15609,6 +15668,102 @@ featureTool({
 	}
 });
 
+// boolean: bodies combined into one, taken out of another, or reduced to what they share. Remove has two boxes, the
+// body to cut and the tool bodies; the others need only one. Picks are made on the bodies as they were before.
+featureTool({
+	name: 'boolean',
+	label: 'Boolean',
+	icon: ICONS.boolean,
+	key: 'b',
+	hintText: 'Boolean: choose Combine, Remove or Intersect, then click the bodies',
+	fields: { op: 'str', keep: 'bool' },
+	make() {
+		return { id: newFeatureId(), type: 'boolean', name: nextName('boolean'), op: 'join', target: [], tools: [], keep: false };
+	},
+	// which list clicks fill
+	box: 'target',
+	prefill(f) {
+		this.box = 'target';
+		for (const it of app.sel) if (it.body && !f.target.includes(it.body)) f.target.push(it.body);
+	},
+	// to and from Remove: the first body is the one to cut, the others are the tools
+	onSet(k) {
+		const f = this.f;
+		if (k !== 'op') return;
+		if (f.op !== 'cut') f.target.push(...f.tools.splice(0));
+		else if (!f.tools.length) f.tools = f.target.splice(1);
+		this.box = f.op === 'cut' && f.target.length ? 'tools' : 'target';
+		hint(
+			{
+				join: 'Combine: click the bodies to make into one',
+				cut: 'Remove: click the body to cut, then the tool body',
+				int: 'Intersect: click the bodies; what they share is kept'
+			}[f.op]
+		);
+	},
+	treePick(it) {
+		if (it.k !== 'body') return false;
+		this.onPick(it);
+		return true;
+	},
+	pick() {
+		return pickModel({ pick: true, filters: { vertex: false, edge: false, face: false, body: true }, planes: false, sketch: false });
+	},
+	onPick(it) {
+		const f = this.f,
+			id = it.body;
+		if (!id || !bodyById(id, true)) return;
+		const mine = f[this.box],
+			other = f[this.box === 'tools' ? 'target' : 'tools'],
+			i = mine.indexOf(id);
+		if (i >= 0) return mine.splice(i, 1); // clicked again: out
+		if (other.includes(id)) other.splice(other.indexOf(id), 1); // it can only be one of the two
+		mine.push(id);
+		if (f.op === 'cut' && this.box === 'target' && !f.tools.length) this.box = 'tools';
+	},
+	onAct(a) {
+		if (!a.startsWith('box-')) return;
+		this.box = a.slice(4);
+		hint(this.box === 'tools' ? 'Click the bodies to cut with' : this.f.op === 'cut' ? 'Click the body to cut' : 'Click the bodies');
+		this.renderPanel();
+		refreshHi();
+	},
+	remove(i, el) {
+		this.box = el.closest('[data-a="box-tools"]') ? 'tools' : 'target';
+		this.f[this.box].splice(i, 1);
+	},
+	// what is cut is shown while it is being picked; tool bodies always, so that it is seen where they were
+	extraHi() {
+		const f = this.f;
+		if (!f) return [];
+		const show = (ids, color) => ids.map(id => [{ k: 'body', body: id, src: 'pick' }, color]);
+		return [...(f.op !== 'cut' || this.box === 'target' ? show(f.target, COLORS.sel) : []), ...show(f.tools, 0xff4040)];
+	},
+	validate(f) {
+		if (f.op !== 'cut') return f.target.length < 2 ? 'Pick two or more bodies' : null;
+		return !f.target.length ? 'Pick the body to cut' : !f.tools.length ? 'Pick the tool body' : null;
+	},
+	panel() {
+		const f = this.f;
+		if (!f) return null;
+		const cut = f.op === 'cut',
+			box = (k, ph) =>
+				`<div data-a="box-${k}">${ui.box(f[k].map(id => (bodyById(id, true) || bodyById(id))?.name || '?'), ph, this.box === k)}</div>`;
+		return this.panelOf(
+			ui.seg('op', '', [['join', 'Combine'], ['cut', 'Remove'], ['int', 'Intersect']], f.op) +
+				(cut
+					? ui.sec('Body to cut', box('target', 'Click the body to cut')) + ui.sec('Tool bodies', box('tools', 'Click here, then the bodies to cut with'))
+					: ui.sec('Bodies', box('target', 'Click two or more bodies'))) +
+				ui.chk('keep', cut ? 'Keep the tool bodies' : 'Keep the other bodies', f.keep) +
+				ui.note(
+					cut
+						? 'The tool bodies are taken out of the body to cut.'
+						: (f.op === 'join' ? 'The bodies become one.' : 'Only what all the bodies share is kept.') + ' It keeps the name of the first.'
+				)
+		);
+	}
+});
+
 // split bodies: two selections, as in Mirror: the bodies, and what to split them with (any number of planes, faces,
 // bodies and sketch curves, one after the other). Picks are made on the bodies as they were before the split.
 featureTool({
@@ -16479,6 +16634,7 @@ const TOOLBAR = {
 		'chamfer',
 		'shell',
 		'split',
+		'boolean',
 		'|',
 		'mirror3',
 		'patternl',
@@ -18204,6 +18360,10 @@ function featureProblem(f) {
 			if (!Array.isArray(f.profs) || !f.profs.every(x => typeof x.sk === 'string' && pt2(x.p)))
 				return 'bad section picks';
 			return null;
+		case 'boolean':
+			return ['join', 'cut', 'int'].includes(f.op) && [f.target, f.tools].every(l => Array.isArray(l) && l.every(x => typeof x === 'string'))
+				? null
+				: 'bad bodies to combine';
 		case 'split':
 			if (!Array.isArray(f.target) || !f.target.every(x => typeof x === 'string')) return 'bad bodies to split';
 			return Array.isArray(f.by) &&

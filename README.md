@@ -1,6 +1,6 @@
 # NanoCAD
 
-**A full parametric 3D CAD program in a single 643 KB HTML file, built for the weakest computer you have.**
+**A full parametric 3D CAD program in a single 650 KB HTML file, built for the weakest computer you have.**
 
 NanoCAD needs no GPU, no install and no account. It does nothing while you're not using it. If a machine can open a modern browser, it can model real parts.
 
@@ -10,7 +10,7 @@ NanoCAD needs no GPU, no install and no account. It does nothing while you're no
 
 | | |
 | --- | --- |
-| **The whole program** | One file, `index.html`: **643 KB**, or **197 KB** gzipped. There's a hard cap of 1 MB. |
+| **The whole program** | One file, `index.html`: **650 KB**, or **199 KB** gzipped. There's a hard cap of 1 MB. |
 | **Install and build steps** | None. Open the file in a browser. |
 | **CPU when idle** | **About zero.** Nothing redraws until you move the mouse, press a key or the model changes. Idle for 30 seconds with a part open, it used less than a second of CPU time in total. |
 | **GPU** | **Not needed.** Every screenshot here was made on a machine with no GPU, with the 3D view drawn entirely in software. |
@@ -27,7 +27,7 @@ How it stays light:
 
 ### What the size doesn't include
 
-The 643 KB is NanoCAD itself. Solids are built by a geometry kernel, kept in the folder `geometry kernels`: [Open Cascade](https://dev.opencascade.org) through [replicad](https://replicad.xyz), about 4.7 MB compressed (downloaded once if the folder isn't there), or [Nanocore](https://github.com/Sir-FreezingZero/nanocore), about 0.4 MB compressed. The 3D view uses [three.js](https://threejs.org), about 0.26 MB compressed, kept in the folder `three.js`. With both folders next to the file NanoCAD runs fully offline (see [Running it](#running-it)). If the kernel isn't available, sketching still works.
+The 650 KB is NanoCAD itself. Solids are built by a geometry kernel, kept in the folder `geometry kernels`: [Open Cascade](https://dev.opencascade.org) through [replicad](https://replicad.xyz), about 4.7 MB compressed (downloaded once if the folder isn't there), or [Nanocore](https://github.com/Sir-FreezingZero/nanocore), about 0.4 MB compressed. The 3D view uses [three.js](https://threejs.org), about 0.26 MB compressed, kept in the folder `three.js`. With both folders next to the file NanoCAD runs fully offline (see [Running it](#running-it)). If the kernel isn't available, sketching still works.
 
 The browser tab as a whole, including OpenCascade's working memory, used about 300 MB with the flange loaded. That was measured in Chrome with the 3D view drawn in software. Most of it is the kernel and the browser itself, not NanoCAD.
 
@@ -35,7 +35,7 @@ The browser tab as a whole, including OpenCascade's working memory, used about 3
 
 - **Sketch:** line, rectangle, circle, ellipse, arc, spline, polygon, slot and point. Also sketch fillet, trim, extend, offset, transform, mirror, rectangular and circular patterns, project, and dimensions.
 - **Constraints:** coincident, horizontal, vertical, parallel, perpendicular, collinear, tangent, equal, midpoint, symmetric, concentric and fix, all driven by a built-in solver.
-- **Features:** extrude, revolve, sweep, loft, hole, fillet, chamfer, shell, split body (by planes, faces, bodies or sketch curves), mirror, linear and circular patterns, and offset planes. There's a history timeline you can roll back.
+- **Features:** extrude, revolve, sweep, loft, hole, fillet, chamfer, shell, split body (by planes, faces, bodies or sketch curves), Boolean between bodies (combine, remove, intersect), mirror, linear and circular patterns, and offset planes. There's a history timeline you can roll back.
 - **Inspect:** measure, and mass properties.
 - **Files:** save and open `.nano` projects, open STEP files (`.step`, `.stp`) or import them into the current model (**File → Import STEP**, or drop the file on the window), and export to STEP, STL or 3MF.
 - **Geometry kernels:** choose Open Cascade or Nanocore in the status bar, or show both side by side: one model, every action done in both, with build times (see [Geometry kernels](#geometry-kernels)).
