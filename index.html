@@ -2162,6 +2162,9 @@ body {
 .vars-list td { padding: 0 3px; white-space: nowrap; }
 .vars-list td:nth-child(1) { width: 27%; }
 .vars-list td:nth-child(2) { width: 34%; }
+.row.xyz { display: grid; grid-template-columns: 14px 1fr 1fr; gap: 0 6px; }
+.row.xyz input { width: 100%; min-width: 0; }
+.row.xyz span { font-size: 10px; opacity: .6; }
 .fx { color: var(--accent); font-style: normal; text-transform: none; }
 .ask-msg {
   line-height: 1.5;
@@ -3260,23 +3263,25 @@ function splitBodies(bodies, f, warn) {
 	if (missed.length) warn.note = 'Not split: ' + missed.join(', ');
 }
 // ── moving, turning and copying bodies ──
-// how: 'move' (by the vector d) or 'turn' (by angle about axis: a line reference, or { mid: direction } through the
-// middle of the bodies). copies: 0 moves the bodies themselves; else they stay and that many copies follow, each one
+// how: 'move' (by the vector d, after a turn { v, angle } about the middle of the bodies, if there is one) or 'turn' (by
+// angle about axis: a line reference, or { mid: direction } through the middle of the bodies). copies: 0 moves the bodies themselves; else they stay and that many copies follow, each one
 // step further
 function moveBodies(bodies, f, warn) {
 	const mine = bodies.filter(b => f.target.includes(b.id));
 	if (mine.length < f.target.length) throw new Error('A picked body is missing');
+	const middle = () => {
+		const all = mine.map(b => kernel.bounds(b.shape));
+		return [0, 1, 2].map(i => (Math.min(...all.map(x => x[0][i])) + Math.max(...all.map(x => x[1][i]))) / 2);
+	};
 	let step;
 	if (f.how === 'turn') {
-		let line;
-		if (f.axis.mid) {
-			const all = mine.map(b => kernel.bounds(b.shape)),
-				mid = [0, 1, 2].map(i => (Math.min(...all.map(x => x[0][i])) + Math.max(...all.map(x => x[1][i]))) / 2);
-			line = { o: mid, v: f.axis.mid };
-		} else line = refLine(bodies, f.axis);
-		step = (s, k) => kernel.turn(s, f.angle * k, line.o, line.v);
+		const { o, v } = f.axis.mid ? { o: middle(), v: f.axis.mid } : refLine(bodies, f.axis);
+		step = (s, k) => kernel.turn(s, f.angle * k, o, v);
+	} else if (f.turn) {
+		const o = middle();
+		step = (s, k) => kernel.move(kernel.turn(s, f.turn.angle * k, o, f.turn.v), mul3(f.d, k));
 	} else step = (s, k) => kernel.move(s, mul3(f.d, k));
-	const still = f.how === 'turn' ? Math.abs(f.angle % 360) < 1e-9 : Math.hypot(...f.d) < 1e-9;
+	const still = f.how === 'turn' ? Math.abs(f.angle % 360) < 1e-9 : !f.turn && Math.hypot(...f.d) < 1e-9;
 	if (!f.copies) {
 		if (!still) mine.forEach(b => setShape(b, step(b.shape, 1)));
 		return;
@@ -4162,7 +4167,8 @@ async (files, sources) => {
  *       reference {k: 'plane', name: origin plane or cplane id} | {k: 'axis', axis: 'X'|'Y'|'Z' or caxis id} |
  *                 {k: 'face' | 'edge', ...signature} | {k: 'opoint'} (origin) | {k: 'bpt', e: edge, at: 'a'|'b'|'m'|'c'}
  *                 (a point of a body edge) | {k: 'skpt', sk, p} | {k: 'skline', sk, ent}
- *     move      { target: [body ids], how: 'move'|'copy'|'turn', dx, dy, dz · axis: 'X'|'Y'|'Z'|caxis id|'edge', edge:
+ *     move      { target: [body ids], how: 'move'|'copy'|'turn', dx, dy, dz, rx, ry, rz: degrees about X, then Y, then Z ·
+ *                 axis: 'X'|'Y'|'Z'|caxis id|'edge', edge:
  *                 reference, about: 'mid'|'origin', angle, keep: turn copies, n: number of copies }
  *     mirror / patternl / patternc  { ot: 'bodies'|'feats', feats: [feature ids] (Features), target,
  *                 pl (mirror) · dir, dir2: 'x'|'y'|'z'|caxis id|'edge', e1 / e2: {v} (patternl) · axis, ax: {o, v} }
@@ -7946,13 +7952,33 @@ function constructSpec(f, list) {
 		...(f.at ? { at: f.at } : {})
 	};
 }
+// The turn of a Move feature: rx, ry, rz are degrees about X, then Y, then Z. As a quaternion; as one turn { v, angle }
+// (null: none); and the angles of a quaternion
+const RAD = Math.PI / 180;
+const moveTurn = f => new THREE.Quaternion().setFromEuler(new THREE.Euler((+f.rx || 0) * RAD, (+f.ry || 0) * RAD, (+f.rz || 0) * RAD, 'ZYX'));
+function oneTurn(f) {
+	const mine = Object.entries(WORLD_AXES)
+		.map(([k, v]) => ({ v, angle: +f['r' + k.toLowerCase()] || 0 }))
+		.filter(t => t.angle % 360);
+	if (mine.length < 2) return mine[0] || null; // (exact)
+	const q = moveTurn(f),
+		v = vec3(q.x, q.y, q.z);
+	return v.length() < 1e-12 ? null : { v: toArray3(v.clone().normalize()), angle: (2 * Math.atan2(v.length(), q.w)) / RAD };
+}
+function turnAngles(q) {
+	const e = new THREE.Euler().setFromQuaternion(q, 'ZYX');
+	return [e.x, e.y, e.z].map(a => +(a / RAD).toFixed(6) + 0);
+}
 function moveSpec(f, list) {
 	if (!f.target.length) throw new Error('Pick the bodies');
 	const n = Math.round(+f.n),
 		copies = f.how === 'copy' || (f.how === 'turn' && f.keep) ? n : 0;
 	if (copies !== 0 && !(n >= 1 && n <= 500)) throw new Error('Set 1 to 500 copies');
 	const base = { kind: 'move', id: f.id, target: f.target, copies };
-	if (f.how !== 'turn') return { ...base, how: 'move', d: [+f.dx || 0, +f.dy || 0, +f.dz || 0] };
+	if (f.how !== 'turn') {
+		const turn = oneTurn(f);
+		return { ...base, how: 'move', d: [+f.dx || 0, +f.dy || 0, +f.dz || 0], ...(turn ? { turn } : {}) };
+	}
 	if (f.axis === 'edge' && !f.edge) throw new Error('Pick an edge or a round face for the axis');
 	const axis = f.axis === 'edge' ? refSpec(f.edge, list) : WORLD_AXES[f.axis] && f.about !== 'origin' ? { mid: WORLD_AXES[f.axis] } : axisSpec(f.axis, list);
 	return { ...base, how: 'turn', angle: +f.angle || 0, axis };
@@ -9450,9 +9476,18 @@ let handles = [];
 // replace the drag handles (arrows / arcs) of the current tool
 function setHandles(list) {
 	requestRender();
-	handles.forEach(h => disposeObj(h.obj));
+	const old = handles[0]?.kind === 'gizmo' && list?.[0]?.kind === 'gizmo' && list[0].key === handles[0].key ? handles[0].obj : null;
+	handles.forEach(h => h.obj !== old && disposeObj(h.obj));
 	handles = list || [];
+	if (!handles.length) gizmoPart = null;
 	handles.forEach(h => {
+		if (h.kind === 'gizmo') {
+			// (the same one is only moved)
+			h.obj = old || gizmoObj(h);
+			h.obj.position.copy(h.o);
+			if (!old) gPrev.add(h.obj);
+			return;
+		}
 		const g = new THREE.Group();
 		const mat = new THREE.MeshBasicMaterial({ color: COLORS.handle, depthTest: false });
 		if (h.kind === 'lin') {
@@ -9488,8 +9523,152 @@ function setHandles(list) {
 		placeHandle(h);
 	});
 }
+// ── the gizmo: arrows to move along and arcs to turn about, the same size on the screen at any zoom ──
+// a handle { kind: 'gizmo', key: what it looks like, o: where, arrows: { name: direction }, arcs: { name: axis },
+// dot: also a middle to drag anywhere, start(), move(name, distance), turn(name, degrees), free(), end() }
+// Distances and angles are counted from where the drag began, and are whole steps.
+// pixels; arcs keep clear of the arrows at both ends (gap: radians)
+const GIZMO = { arrow: 76, arc: 50, thick: 1.1, gap: 0.25 };
+let gizmoPart = null; // the part under the mouse or being dragged
+const partName = (kind, name) => kind + ' ' + name;
+// two directions square to a unit vector, right-handed with it
+function squareTo(n) {
+	const u = (Math.abs(n.x) < 0.9 ? vec3(1, 0, 0) : vec3(0, 1, 0)).projectOnPlane(n).normalize();
+	return [u, n.clone().cross(u)];
+}
+// the two directions an arc about axis n runs between: other arrows where there are any, on the side seen from here
+function arcSides(h, n) {
+	const flat = Object.values(h.arrows).concat(Object.values(h.arcs)).filter(d => Math.abs(d.dot(n)) < 1e-6),
+		[u, v] = flat.length >= 2 ? flat : squareTo(n),
+		eye = camera.position.clone().sub(controls.target),
+		near = d => (h.flat || d.dot(eye) >= 0 ? d.clone() : d.clone().negate());
+	return [near(u), near(v)];
+}
+function gizmoObj(h) {
+	const g = new THREE.Group();
+	g.userData.scr = 1; // its units are pixels
+	const part = (name, color) => {
+		const p = new THREE.Group();
+		p.userData = { part: name, color };
+		p.mat = new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, side: THREE.DoubleSide });
+		g.add(p);
+		return p;
+	};
+	const color = k => COLORS.axes[k.toUpperCase()] ?? COLORS.handle;
+	for (const [k, d] of Object.entries(h.arrows)) {
+		const p = part(partName('move', k), color(k)),
+			{ arrow, thick } = GIZMO,
+			rod = new THREE.Mesh(new THREE.CylinderGeometry(thick, thick, arrow - 20, 6), p.mat),
+			tip = new THREE.Mesh(new THREE.ConeGeometry(4.5, 13, 14), p.mat);
+		rod.position.y = 10 + (arrow - 20) / 2;
+		tip.position.y = arrow - 6;
+		p.add(rod, tip);
+		p.quaternion.setFromUnitVectors(vec3(0, 1, 0), d);
+		p.userData.axis = d;
+	}
+	for (const [k, n] of Object.entries(h.arcs)) {
+		const p = part(partName('turn', k), color(k));
+		const ring = new THREE.Mesh(new THREE.TorusGeometry(GIZMO.arc, GIZMO.thick, 6, 28, Math.PI / 2 - 2 * GIZMO.gap), p.mat);
+		ring.rotation.z = GIZMO.gap;
+		p.add(ring);
+		p.matrixAutoUpdate = false;
+		p.userData.face = () => p.matrix.makeBasis(...arcSides(h, n), n);
+	}
+	if (h.dot) part('free', COLORS.handle).add(new THREE.Mesh(new THREE.SphereGeometry(4.5, 14, 10), g.children.at(-1).mat));
+	g.traverse(o => (o.renderOrder = 30));
+	return g;
+}
+// before each frame: arcs turn to the side facing the viewer; an arrow seen end-on is not drawn
+function faceGizmo() {
+	const h = handles[0];
+	if (h?.kind !== 'gizmo') return;
+	const eye = camera.position.clone().sub(controls.target).normalize();
+	for (const p of h.obj.children) {
+		const { face, axis, part, color } = p.userData;
+		face?.();
+		if (axis) p.visible = Math.abs(axis.dot(eye)) < 0.97;
+		p.mat.color.setHex(part === gizmoPart ? COLORS.hov : color);
+	}
+}
+// the part of the gizmo under the mouse
+function gizmoAt(h) {
+	const px = pxPerUnitAt(h.o),
+		at = (d, r) => toScr(h.o.clone().addScaledVector(d, r * px)),
+		m = app.mouse;
+	let best = null,
+		bd = 7;
+	const consider = (name, d) => {
+		if (d < bd) [best, bd] = [name, d];
+	};
+	const shown = name => h.obj.children.find(p => p.userData.part === name)?.visible;
+	for (const [k, d] of Object.entries(h.arrows)) if (shown(partName('move', k))) consider(partName('move', k), segDist2D(m, at(d, 14), at(d, GIZMO.arrow)).d);
+	for (const [k, n] of Object.entries(h.arcs)) {
+		const [u, v] = arcSides(h, n);
+		let p = null;
+		for (const a of spread(GIZMO.gap, Math.PI / 2 - GIZMO.gap, 12)) {
+			const q = at(u.clone().multiplyScalar(Math.cos(a)).addScaledVector(v, Math.sin(a)), GIZMO.arc);
+			if (p) consider(partName('turn', k), segDist2D(m, p, q).d);
+			p = q;
+		}
+	}
+	if (h.dot) {
+		const q = toScr(h.o);
+		if (Math.hypot(q.x - m.x, q.y - m.y) < 9) return 'free';
+	}
+	return best;
+}
+// n + 1 values from a to b
+const spread = (a, b, n) => Array.from({ length: n + 1 }, (_, i) => a + ((b - a) * i) / n);
+// where along the line o + d the mouse points; null if it is seen end-on
+function alongLine(o, d) {
+	const { origin, direction: v } = ray(),
+		w = o.clone().sub(origin),
+		b = d.dot(v),
+		den = 1 - b * b;
+	return den < 1e-6 ? null : (b * v.dot(w) - d.dot(w)) / den;
+}
+// the angle (degrees) of the mouse round axis n through o
+function angleRound(o, n) {
+	const p = vec3();
+	if (!ray().intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(n, o), p)) return null;
+	const [u, v] = squareTo(n),
+		w = p.sub(o);
+	return Math.atan2(w.dot(v), w.dot(u)) / RAD;
+}
+// take hold of the part under the mouse, remembering where
+function grabGizmo(h) {
+	const [kind, name] = (h.part = gizmoAt(h)).split(' '),
+		o = h.o.clone();
+	gizmoPart = h.part;
+	h.start?.();
+	if (kind === 'free') return (h.pull = () => h.free());
+	if (kind === 'move') {
+		const d = h.arrows[name],
+			s0 = alongLine(o, d);
+		return (h.pull = () => {
+			const s = alongLine(o, d);
+			if (s != null) h.move(name, s - (s0 ?? s));
+		});
+	}
+	// round and round: the angle goes on past half a turn; it holds a little at every 45 degrees
+	const n = h.arcs[name];
+	let last = angleRound(o, n),
+		sum = 0;
+	h.pull = () => {
+		const a = angleRound(o, n);
+		if (a == null) return;
+		if (last != null) sum += ((((a - last + 180) % 360) + 360) % 360) - 180;
+		last = a;
+		const near = Math.round(sum / 45) * 45;
+		h.turn(name, Math.abs(sum - near) < 2.5 ? near : Math.round(sum));
+	};
+}
+// a dragged distance in whole steps of the grid
+const dragStep = () => (app.grid > 0 ? Math.min(app.grid, 1) : 0.5);
+const inSteps = v => +(Math.round(v / dragStep()) * dragStep()).toFixed(6) + 0;
 // world position of a handle's grab point
 function handleTip(h) {
+	if (h.kind === 'gizmo') return h.o.clone();
 	if (h.kind === 'lin') return h.o.clone().addScaledVector(h.d, h.get());
 	const q = new THREE.Quaternion().setFromAxisAngle(h.ax, THREE.MathUtils.degToRad(h.get()));
 	return h.c.clone().add(h.u.clone().multiplyScalar(h.rad).applyQuaternion(q));
@@ -9501,7 +9680,7 @@ function placeHandle(h) {
 	if (h.kind === 'lin') {
 		line.geometry.setFromPoints([h.o, t]);
 		tip.position.copy(t);
-		const dir = h.d.clone().multiplyScalar(h.get() < 0 && !h.arrow ? -1 : 1); // (arrow: always points along d)
+		const dir = h.d.clone().multiplyScalar(h.get() < 0 ? -1 : 1);
 		tip.quaternion.setFromUnitVectors(vec3(0, 1, 0), dir);
 	} else {
 		const pts = [],
@@ -9518,6 +9697,10 @@ function placeHandle(h) {
 // handle under the mouse, if any
 function handleAt() {
 	for (const h of handles) {
+		if (h.kind === 'gizmo') {
+			if (gizmoAt(h)) return h;
+			continue;
+		}
 		const s = toScr(handleTip(h));
 		if (Math.hypot(s.x - app.mouse.x, s.y - app.mouse.y) < 14) return h;
 	}
@@ -9525,6 +9708,7 @@ function handleAt() {
 }
 // drag a handle: project the mouse onto its line or rotation plane
 function dragHandle(h) {
+	if (h.kind === 'gizmo') return h.pull?.();
 	const r = ray();
 	if (h.kind === 'lin') {
 		const u = h.d,
@@ -9910,6 +10094,7 @@ function renderSk() {
 	for (const o of gSketch.children) if (o.renderOrder >= 6) o.material.transparent = true;
 	app.tool?.renderPreview?.();
 	updateConBar();
+	app.tool?.onSk?.();
 }
 // ids of the points curves use (plus the origin): the ones that are drawn and picked
 function usedPts(d) {
@@ -11369,13 +11554,19 @@ const CON_PICK = {
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // open/closed state of panel folds, remembered across re-renders (key: tool|label)
 const FOLD_STATE = {};
+// the expression with names that sets a field of the open feature, if there is one and it still holds
+function fieldExpr(k) {
+	const f = app.edit?.f,
+		x = f?.x?.[k];
+	return x && sameValue(evalStored(x.e, x.kind), +f[k]) ? x.e : null;
+}
 const ui = {
 	// a value field; one set by an expression with names shows that, with its value beside the label
-	num: (k, l, v) => {
-		const f = app.edit?.f,
-			x = f?.x?.[k],
-			named = x && sameValue(evalStored(x.e, x.kind), +f[k]);
-		return `<div class="row"><label>${l}${named ? ` <i class="fx">= ${escapeHtml(v)}</i>` : ''}</label><input data-f="${k}" value="${escapeHtml(named ? x.e : v)}"></div>`;
+	num: (k, l, v) => `<div class="row"><label>${l}${fieldExpr(k) ? ` <i class="fx">= ${escapeHtml(v)}</i>` : ''}</label>${ui.val(k, v)}</div>`,
+	// just the field
+	val: (k, v) => {
+		const x = fieldExpr(k);
+		return `<input data-f="${k}" value="${escapeHtml(x || v)}"${x ? ` class="fx" title="= ${escapeHtml(v)}"` : ''}>`;
 	},
 	seg: (k, l, opts, cur) =>
 		`<div class="row">${l ? `<label>${l}</label>` : ''}<div class="seg opts">` +
@@ -13673,7 +13864,7 @@ function duplicateEnts(d, ids) {
 // Move, Copy, Rotate and Scale. First the curves: those selected before the tool started, or clicked (twice: all that is
 // joined to it) or boxed with Shift+drag now; Enter, or a click on one of their points, goes on. Then the point to take
 // them by (or turn about), then where it goes: a click, or a typed value.
-function transformTool({ name, label, icon, key, base, last, typed, xfOf }) {
+function transformTool({ name, label, icon, key, base, last, typed, xfOf, gizmo = true }) {
 	registerTool({
 		name,
 		label,
@@ -13692,9 +13883,49 @@ function transformTool({ name, label, icon, key, base, last, typed, xfOf }) {
 			this.dr?.done();
 			this.dr = null;
 			this.items = [];
-			this.p1 = null;
+			this.p1 = this.held = null;
+			setHandles([]);
 			clearPrev();
 			setHud(null);
+		},
+		// the sketch was drawn again (also after an undo): the gizmo goes to the middle of what is picked
+		onSk() {
+			const { P, E } = sketchIndex(activeSketch().data);
+			this.items = this.items.filter(id => E.get(id));
+			if (!gizmo || !this.items.length || this.p1) return setHandles([]);
+			const pts = this.items.flatMap(id => entityLinePts(E.get(id), P)),
+				mid = k => (Math.min(...pts.map(p => p[k])) + Math.max(...pts.map(p => p[k]))) / 2,
+				c = { x: mid('x'), y: mid('y') },
+				B = activeSketch().B,
+				copy = name === 'copy' || (name === 'rotate' && this.mode === 'copy'),
+				hold = t => {
+					this.held = t;
+					this.renderPreview();
+				};
+			setHandles([
+				{
+					kind: 'gizmo',
+					key: 'sketch',
+					flat: true,
+					o: skToWorld(c),
+					arrows: { x: B.x, y: B.y },
+					arcs: { z: B.n },
+					dot: true,
+					move: (k, s) => hold(shiftBy({ x: 0, y: 0, [k]: inSteps(s) }, copy)),
+					turn: (k, a) => hold(turnBy(c, a, copy)),
+					free: () => {
+						const sn = snapSk();
+						if (!sn) return;
+						this.cur = sn;
+						hold(shiftBy(vsub(sn.p, c), copy));
+					},
+					end: () => {
+						if (this.held && !this.held.still) return this.apply();
+						this.held = null; // back where it was
+						this.renderPreview();
+					}
+				}
+			]);
 		},
 		// picking curves, or (ready) the first point
 		toBase(ready) {
@@ -13721,6 +13952,7 @@ function transformTool({ name, label, icon, key, base, last, typed, xfOf }) {
 		},
 		// what the mouse or the typed value stands for now: { xf, rot?, scale?, text }, or null
 		now() {
+			if (this.held) return this.held; // dragged by the gizmo
 			if (!this.p1) return null;
 			const v = this.buf && typedTransform(this.buf, typed);
 			return this.buf ? (v ? xfOf(this.p1.p, null, v) : null) : this.cur ? xfOf(this.p1.p, this.cur.p) : null;
@@ -13790,10 +14022,19 @@ function transformTool({ name, label, icon, key, base, last, typed, xfOf }) {
 			if (!t) return hint(`${label}: ${last}`);
 			let off = 0,
 				made = null;
+			const held = !!this.held;
+			this.held = this.cur = null;
 			const ok = skMutate(d => {
 				const ids = t.copy ? (made = duplicateEnts(d, this.items)) : this.items;
 				off = transformEnts(d, ids, t.xf, t);
 			}, () => t.done + (off ? ` — ${off} constraint${off > 1 ? 's' : ''} to the rest of the sketch taken off` : ''));
+			if (held) {
+				// the gizmo stays, for the next drag
+				clearPrev();
+				setHud(null);
+				if (ok && made && name !== 'copy') this.items = made;
+				return refreshSk();
+			}
 			if (!ok) return;
 			// more copies can be placed from the same point; anything else is done, with the result selected
 			if (name === 'copy') {
@@ -13858,9 +14099,24 @@ function typedTransform(buf, { n, ok = () => true }) {
 const shiftBy = (d, copy) => ({
 	xf: p => vadd(p, d),
 	copy,
+	still: Math.hypot(d.x, d.y) < 1e-9,
 	text: `${fmtLen(d.x)}, ${fmtLen(d.y)}`,
 	done: `${copy ? 'Copied' : 'Moved'} by ${fmtLen(d.x)}, ${fmtLen(d.y)}`
 });
+function turnBy(c, deg, copy) {
+	const rot = deg * RAD,
+		q = quarters(rot),
+		// (exact for quarter turns)
+		[cs, sn] = q == null ? [Math.cos(rot), Math.sin(rot)] : [[1, 0], [0, 1], [-1, 0], [0, -1]][q];
+	return {
+		xf: p => ({ x: c.x + cs * (p.x - c.x) - sn * (p.y - c.y), y: c.y + sn * (p.x - c.x) + cs * (p.y - c.y) }),
+		rot,
+		copy,
+		still: quarters(rot) === 0,
+		text: fmtAngle(deg) + '°',
+		done: 'Rotated by ' + fmtAngle(deg) + '°'
+	};
+}
 for (const [name, label, icon, key] of [
 	['move2', 'Move', ICONS.move, 'g'],
 	['copy', 'Copy', ICONS.copy, 'v']
@@ -13870,7 +14126,7 @@ for (const [name, label, icon, key] of [
 		label,
 		icon,
 		key,
-		base: 'click the point to take them by',
+		base: 'drag the arrows or the arc, or click the point to take them by',
 		last: `click where it goes, or type X,Y and Enter${name === 'copy' ? ' (again for more copies, Esc to finish)' : ''}`,
 		typed: { n: 2, label: 'X,Y' },
 		xfOf: (from, to, v) => shiftBy(v ? vmul({ x: v[0], y: v[1] }, UNIT[unitName()]) : vsub(to, from), name === 'copy')
@@ -13879,25 +14135,14 @@ transformTool({
 	name: 'rotate',
 	label: 'Rotate',
 	icon: ICONS.rotate,
-	base: 'click the point to turn about',
+	base: 'drag the arc, or click the point to turn about',
 	last: 'move the mouse and click, or type the angle and Enter (counter-clockwise)',
 	typed: { n: 1, label: 'Angle', ok: a => a !== 0 },
 	// by mouse: from the direction of X, in whole degrees unless it is on something
 	xfOf(c, to, v) {
 		const w = to && vsub(to, c);
 		if (w && Math.hypot(w.x, w.y) < 1e-9) return null;
-		const deg = v ? v[0] : Math.round((Math.atan2(w.y, w.x) * 180) / Math.PI),
-			rot = (deg * Math.PI) / 180,
-			q = quarters(rot),
-			// (exact for quarter turns)
-			[cs, sn] = q == null ? [Math.cos(rot), Math.sin(rot)] : [[1, 0], [0, 1], [-1, 0], [0, -1]][q];
-		return {
-			xf: p => ({ x: c.x + cs * (p.x - c.x) - sn * (p.y - c.y), y: c.y + sn * (p.x - c.x) + cs * (p.y - c.y) }),
-			rot,
-			copy: TOOLS.rotate.mode === 'copy',
-			text: fmtAngle(deg) + '°',
-			done: 'Rotated by ' + fmtAngle(deg) + '°'
-		};
+		return turnBy(c, v ? v[0] : Math.round(Math.atan2(w.y, w.x) / RAD), TOOLS.rotate.mode === 'copy');
 	}
 });
 transformTool({
@@ -13905,6 +14150,7 @@ transformTool({
 	label: 'Scale',
 	icon: ICONS.scale,
 	base: 'click the point that stays',
+	gizmo: false,
 	last: 'type the factor and Enter',
 	typed: { n: 1, label: 'Factor', ok: k => k > 0 },
 	xfOf: (c, to, v) =>
@@ -16685,8 +16931,8 @@ featureTool({
 	label: 'Move',
 	icon: ICONS.move,
 	key: 'v',
-	hintText: 'Move: click the bodies, then type distances, drag an arrow, or use two points',
-	fields: { how: 'str', dx: 'off', dy: 'off', dz: 'off', angle: 'sang', n: 'cnt', keep: 'bool', axis: 'str', about: 'str' },
+	hintText: 'Move: click the bodies, then drag the arrows and arcs, type values, or use two points',
+	fields: { how: 'str', dx: 'off', dy: 'off', dz: 'off', rx: 'sang', ry: 'sang', rz: 'sang', angle: 'sang', n: 'cnt', keep: 'bool', axis: 'str', about: 'str' },
 	mainField() {
 		return this.f?.how === 'turn' ? 'angle' : 'dx';
 	},
@@ -16700,6 +16946,9 @@ featureTool({
 			dx: 0,
 			dy: 0,
 			dz: 0,
+			rx: 0,
+			ry: 0,
+			rz: 0,
 			axis: 'Z',
 			about: 'mid',
 			angle: 90,
@@ -16818,50 +17067,56 @@ featureTool({
 			box = f && this.boxBefore();
 		if (!box) return setHandles([]);
 		const c = box.getCenter(vec3()),
-			size = box.getSize(vec3()).length() / 2,
-			upd = () => this.dragUpd();
+			dirs = Object.fromEntries(Object.entries(WORLD_AXES).map(([k, v]) => [k.toLowerCase(), vec3(...v)])),
+			upd = text => {
+				setHud(text);
+				this.mkHandles();
+				this.dragUpd();
+			},
+			show = (k, a) => `${k.toUpperCase()} ${fmtAngle(a)}°`;
 		if (f.how !== 'turn') {
-			const step = app.grid > 0 ? Math.min(app.grid, 1) : 0.5,
-				d = vec3(+f.dx, +f.dy, +f.dz);
-			// each arrow starts just outside the body, which it goes along with
-			return setHandles(
-				Object.entries(WORLD_AXES).map(([k, v]) => {
-					const dir = vec3(...v),
-						key = 'd' + k.toLowerCase(),
-						out = box.getSize(vec3()).dot(dir) / 2 + size * 0.25,
-						o = c.clone().add(d).addScaledVector(dir, out - d.dot(dir));
-					return {
-						kind: 'lin',
-						arrow: true,
-						o,
-						d: dir,
-						get: () => +f[key] || 0,
-						set: x => {
-							f[key] = Math.round(x * 1000) / 1000;
-							upd();
-						},
-						step
-					};
-				})
-			);
+			let was; // when the drag began
+			return setHandles([
+				{
+					kind: 'gizmo',
+					key: 'move',
+					o: c.add(vec3(+f.dx || 0, +f.dy || 0, +f.dz || 0)),
+					arrows: dirs,
+					arcs: dirs,
+					start: () => (was = { ...f, q: moveTurn(f) }),
+					move(k, s) {
+						f['d' + k] = inSteps((+was['d' + k] || 0) + s);
+						upd(`${k.toUpperCase()} ${fmtLen(f['d' + k])}`);
+					},
+					turn(k, a) {
+						const q = new THREE.Quaternion().setFromAxisAngle(dirs[k], a * RAD).multiply(was.q);
+						[f.rx, f.ry, f.rz] = turnAngles(q);
+						upd(show(k, a));
+					}
+				}
+			]);
 		}
-		const line = f.axis === 'edge' ? f.edge && refLineNow(f.edge) : f.about !== 'origin' && WORLD_AXES[f.axis] ? { o: c, v: vec3(...WORLD_AXES[f.axis]) } : axisLine(f.axis);
+		// about X, Y or Z: an arc for each, and taking hold of another one changes the axis
+		const world = WORLD_AXES[f.axis],
+			line = f.axis === 'edge' ? f.edge && refLineNow(f.edge) : world ? { o: f.about === 'origin' ? vec3() : c, v: vec3(...world) } : axisLine(f.axis);
 		if (!line) return setHandles([]);
-		const { o, v } = line,
-			foot = o.clone().addScaledVector(v, c.clone().sub(o).dot(v)),
-			w = c.clone().sub(foot),
-			far = w.length() > 1e-6 * size;
+		const { o, v } = line;
+		let was = 0;
 		setHandles([
 			{
-				kind: 'ang',
-				c: foot,
-				ax: v,
-				u: far ? w.clone().normalize() : (Math.abs(v.x) < 0.9 ? vec3(1, 0, 0) : vec3(0, 1, 0)).projectOnPlane(v).normalize(),
-				rad: Math.max(far ? w.length() : 0, size * 1.1),
-				get: () => +f.angle || 0,
-				set: a => {
-					f.angle = a;
-					upd();
+				kind: 'gizmo',
+				key: 'turn ' + (world ? 'xyz' : v.toArray().map(x => x.toFixed(4))),
+				o: o.clone().addScaledVector(v, c.clone().sub(o).dot(v)),
+				arrows: {},
+				arcs: world ? dirs : { axis: v },
+				start: () => (was = null),
+				turn(k, a) {
+					if (was == null) {
+						was = !world || k.toUpperCase() === f.axis ? +f.angle || 0 : 0;
+						if (world) f.axis = k.toUpperCase();
+					}
+					f.angle = was + a;
+					upd(world ? show(k, f.angle) : fmtAngle(f.angle) + '°');
 				}
 			}
 		]);
@@ -16882,7 +17137,9 @@ featureTool({
 			ui.seg('how', '', [['move', 'Move'], ['copy', 'Copy'], ['turn', 'Rotate']], f.how) +
 			ui.sec('Bodies', box('obj', f.target.map(nameOf), 'Click bodies (view or model tree)'));
 		if (f.how !== 'turn') {
-			for (const k of 'xyz') h += ui.num('d' + k, k.toUpperCase() + ' distance', fmtIn(+f['d' + k] || 0));
+			h += '<div class="row xyz"><label></label><span>Distance</span><span>Angle</span></div>';
+			for (const k of 'xyz')
+				h += `<div class="row xyz"><label>${k.toUpperCase()}</label>${ui.val('d' + k, fmtIn(+f['d' + k] || 0))}${ui.val('r' + k, fmtAngle(+f['r' + k] || 0))}</div>`;
 			h += ui.sec(
 				'Or by two points',
 				`<div data-a="box-pts"><div class="selbox${this.box === 'pts' ? ' active' : ''}">` +
@@ -19614,7 +19871,7 @@ function featureProblem(f) {
 			if (!Array.isArray(f.target) || !f.target.every(x => typeof x === 'string')) return 'bad bodies to move';
 			if (!['move', 'copy', 'turn'].includes(f.how) || (f.how === 'turn' && typeof f.axis !== 'string')) return 'bad move';
 			if (f.edge && !refSound(f.edge)) return 'bad axis';
-			return ['dx', 'dy', 'dz', 'angle', 'n'].every(k => num(+f[k])) ? null : 'bad distance';
+			return ['dx', 'dy', 'dz', 'angle', 'n'].every(k => num(+f[k])) && ['rx', 'ry', 'rz'].every(k => num(+(f[k] ?? 0))) ? null : 'bad distance';
 	}
 	return null;
 }
@@ -20014,6 +20271,7 @@ canvas.addEventListener(
 			if (h) {
 				pointerDown.mode = 'handle';
 				pointerDown.h = h;
+				if (h.kind === 'gizmo') grabGizmo(h);
 				controls.enabled = false;
 			} else if (app.tool?.down && app.tool.down(e)) {
 				pointerDown.mode = 'tool';
@@ -20045,6 +20303,14 @@ addEventListener('pointermove', e => {
 		return;
 	}
 	if (e.target !== canvas) return;
+	if (handles[0]?.kind === 'gizmo') {
+		const part = gizmoAt(handles[0]);
+		if (part !== gizmoPart) {
+			gizmoPart = part;
+			requestRender();
+		}
+		if (app.mode === 'sketch') canvas.style.cursor = part ? 'grab' : '';
+	}
 	queueToolMove(e); // hover picking / tool previews at ~30 Hz, newest position wins
 	if (app.mode !== 'sketch') {
 		const p = rayPlane(plBasis('XY'));
@@ -20080,6 +20346,9 @@ addEventListener('pointerup', e => {
 	controls.enabled = true;
 	if (e.button !== 0) return;
 	if (d.mode === 'handle') {
+		setHud(null);
+		gizmoPart = null;
+		if (d.moved) d.h.end?.();
 		// a click on a drag arrow without dragging is an ordinary click (e.g. on the edge under it)
 		if (!d.moved) app.tool?.up?.(e, false);
 		return;
@@ -20339,6 +20608,7 @@ function loop(t) {
 	const toScreen = o => {
 		if (o.userData.scr) o.scale.setScalar(pxPerUnitAt(o.getWorldPosition(tmpVec)) * o.userData.scr);
 	};
+	faceGizmo();
 	gPrev.traverse(toScreen);
 	if (app.mode === 'sketch') gSketch.traverse(toScreen);
 	const t0 = performance.now();
@@ -20402,6 +20672,8 @@ window.nanocad = {
 	editFeature,
 	editDim,
 	handles: () => handles,
+	arcSides,
+	pxAt: pxPerUnitAt,
 	handleTip,
 	bodyRefs,
 	pickModel,
