@@ -28,9 +28,9 @@ VOL = """(b) => { const p=b.data.pos, x=b.data.idx; let v=0; for (let i=0;i<x.le
 
 async def run(url, tag, ctx):
     pg = await ctx.new_page(); errors = []
-    # not counted: Open Cascade's own clean-up failing after a STEP export (NanoCAD restarts it), a missing favicon or local three.js
-    pg.on('pageerror', lambda e: 'runDestructor' in str(e) or errors.append(str(e)))
-    pg.on('console', lambda m: m.type == 'error' and 'runDestructor' not in m.text and not any(x in m.location['url'] for x in ('favicon', '/three/')) and errors.append(m.text + ' ' + m.location['url']))
+    # not counted: a missing favicon or local three.js
+    pg.on('pageerror', lambda e: errors.append(str(e)))
+    pg.on('console', lambda m: m.type == 'error' and not any(x in m.location['url'] for x in ('favicon', '/three/', '/three.js/')) and errors.append(m.text + ' ' + m.location['url']))
     async def serve(route):
         u = route.request.url
         if 'three@0.160.0/' in u: return await route.fulfill(path=THREE + u.split('three@0.160.0/')[1], content_type='text/javascript', headers={'access-control-allow-origin': '*'})
@@ -148,4 +148,4 @@ async def main():
             if os.environ.get('ONLY', tag) == tag: await run(url, tag, await b.new_context(viewport={'width': 1280, 'height': 760}, accept_downloads=True))
         await b.close()
     print(f'\n{n - bad} passed, {bad} failed'); sys.exit(bad > 0)
-asyncio.run(main())
+if __name__ == '__main__': asyncio.run(main())
