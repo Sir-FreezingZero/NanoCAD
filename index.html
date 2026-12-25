@@ -2156,6 +2156,12 @@ body {
   min-height: 0;
 }
 
+.swatches { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
+.swatches button { height: 20px; border: 1px solid var(--border); border-radius: 3px; cursor: pointer; }
+.swatches button.on { outline: 2px solid var(--accent); outline-offset: 1px; }
+.row input[type=color] { height: 22px; padding: 1px; cursor: pointer; }
+.it.clash { cursor: pointer; }
+.it.clash.on { color: var(--err); }
 .vars-win { width: 430px; }
 .vars-list { width: 100%; border-spacing: 0 2px; font-size: 11px; }
 .vars-list input, .vars-list select { width: 100%; }
@@ -2537,6 +2543,8 @@ body {
    horizontal, left / right = vertical), click or just type the value. Right-click a dimension for
    its options; double-click it to change the value. In feature tools, typing a number fills in the
    main value (distance, radius…); Enter applies.
+   Right-click a body, in the model tree or the view, for its Appearance, Isolate and Hide. Interference (Inspect)
+   shows where bodies overlap.
    Value fields and sketch dimensions accept expressions, units and names: <i>20*2</i>, <i>1 in</i>, <i>45 deg</i>,
    <i>wall * 2</i>; <i>wall = 3</i> makes a name. Names lists them all: change one, and everything that uses it follows.
   </div>
@@ -2548,9 +2556,10 @@ body {
 //                { type: 'build', id, feats: [feature spec], pickIndex }   rebuild the history
 //                { type: 'step', id }                                      STEP export of the last build
 //                { type: 'readstep', id, key, text }                       read a STEP file, to check it
+//                { type: 'clashes', id, ids }                              where bodies of the last build overlap
 // Messages out:  { type: 'ready' | 'fail' }                                kernel loaded or not
 //                { type: 'built', id, status: [per feature], bodies: [mesh], planes, ms, pick? }
-//                { type: 'step', id, buf } | { type: 'parts', id, n } | { type: 'error', id, err }
+//                { type: 'step', id, buf } | { type: 'parts', id, n } | { type: 'clashes', id, list } | { type: 'error', id, err }
 // A "feature spec" is the plain description made by resolveSpec() on the page.
 //
 // connect (put in by the page) is the kernel's connector: async (files, sources) => an object with
@@ -2574,7 +2583,7 @@ body {
 //   bounds(shape) -> [low corner, high corner], volume(shape), isEmpty(shape) -> has no faces
 //   mesh(shape, tolerance, angle, again) -> { pos, nor, idx, groups: [{ s: first index, c: count, f: index in faces() }] }
 //                                                again: a mesh made before may be finer than now wanted
-//   readStep(text) -> { solids: [shape], extra: surfaces were left out }, writeStep([{ shape, name }]) -> ArrayBuffer
+//   readStep(text) -> { solids: [shape], extra: surfaces were left out }, writeStep([{ shape, name, color?: [r, g, b, alpha], 0..1 }]) -> ArrayBuffer
 //   and, where the kernel needs it: copy(shape), free(shape), memory() -> bytes,
 //   tidy(holders) (drop all shapes but these; may replace each holder's .shape)
 // Anything that fails throws an Error; the feature then shows it and the history goes on without it.
@@ -3840,8 +3849,38 @@ function build(msg) {
 async function exportSTEP(msg) {
 	const bs = msg.ids ? finalBodies.filter(b => msg.ids.includes(b.id)) : finalBodies;
 	if (!bs.length) throw new Error('Nothing to export');
-	const buf = await kernel.writeStep(bs.map(b => ({ shape: b.shape, name: b.name })));
+	const buf = await kernel.writeStep(bs.map(b => ({ shape: b.shape, name: b.name, color: msg.colors?.[b.id] })));
 	postMessage({ type: 'step', id: msg.id, buf }, [buf]);
+}
+
+// Where the bodies ids overlap: for each pair that does, { a, b: their ids, volume, pos, nor, idx: what they share, as a
+// mesh }, or { a, b, err } if the kernel cannot tell. Bodies that only touch share no volume.
+function clashes(msg) {
+	const bs = finalBodies.filter(b => msg.ids.includes(b.id)).map(b => ({ ...b, box: kernel.bounds(b.shape), v: Math.abs(volumeOf(b.shape)) })),
+		list = [];
+	bs.forEach((a, i) => {
+		for (const b of bs.slice(i + 1)) {
+			if ([0, 1, 2].some(k => a.box[1][k] <= b.box[0][k] || b.box[1][k] <= a.box[0][k])) continue;
+			let shared = null;
+			try {
+				shared = kernel.common(a.shape, b.shape);
+				if (isEmpty(shared)) continue;
+				const volume = Math.abs(kernel.volume(shared)),
+					least = Math.min(a.v, b.v);
+				if (volume < 1e-7 * least) continue;
+				if (volume > least * (1 + 1e-6)) throw new Error('the kernel gave a wrong overlap');
+				const { pos, nor, idx } = kernel.mesh(shared, Math.min(0.5, Math.max(0.002, bboxDiag(shared) / 1000)), 0.25);
+				list.push({ a: a.id, b: b.id, volume, pos, nor, idx });
+			} catch (e) {
+				if (isFatal(e)) throw e;
+				list.push({ a: a.id, b: b.id, err: 'could not be checked' });
+			} finally {
+				if (shared) free(shared);
+			}
+		}
+	});
+	list.sort((p, q) => (q.volume ?? Infinity) - (p.volume ?? Infinity));
+	postMessage({ type: 'clashes', id: msg.id, list }, transferables(list.filter(x => x.pos)));
 }
 
 onmessage = async ev => {
@@ -3856,6 +3895,7 @@ onmessage = async ev => {
 			}
 		} else if (msg.type === 'build') build(msg);
 		else if (msg.type === 'step') await exportSTEP(msg);
+		else if (msg.type === 'clashes') clashes(msg);
 		else if (msg.type === 'readstep') postMessage({ type: 'parts', id: msg.id, n: readStep(msg.key, msg.text).solids.length });
 	} catch (e) {
 		postMessage({
@@ -4106,13 +4146,21 @@ async (files, sources) => {
 			try {
 				OC.XCAFDoc_ShapeTool.SetAutoNaming(false);
 				const tool = OC.XCAFDoc_DocumentTool.ShapeTool(doc.Main()).get();
-				for (const { shape, name } of bodies) {
+				const colors = OC.XCAFDoc_DocumentTool.ColorTool(doc.Main()).get();
+				for (const { shape, name, color } of bodies) {
 					const label = tool.NewShape();
 					tool.SetShape(label, shape.wrapped);
 					OC.TDataStd_Name.Set_1(label, text(name || 'Body'));
+					if (!color) continue;
+					// (it counts in light, not as screens and files do)
+					const [r, g, b] = color.map(x => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)),
+						c = new OC.Quantity_ColorRGBA_5(r, g, b, color[3]);
+					colors.SetColor_3(label, c, OC.XCAFDoc_ColorType.XCAFDoc_ColorSurf);
+					c.delete();
 				}
 				tool.UpdateAssemblies();
 				writer.SetNameMode(true);
+				writer.SetColorMode(true);
 				OC.Interface_Static.SetIVal('write.surfacecurve.mode', true);
 				OC.Interface_Static.SetIVal('write.precision.mode', 0);
 				OC.Interface_Static.SetIVal('write.step.assembly', 2);
@@ -4154,6 +4202,7 @@ async (files, sources) => {
  * DOCUMENT DATA (this is also the .nano file format, so these names are kept short and stable)
  *   app.doc     { name, feats: [feature], roll: history marker (null = end), seq: id counter }
  *               files?: { key: STEP text } — opened STEP files, kept out of undo (they never change)
+ *               looks: { body id: { color?: '#rrggbb', opacity?: 0..1 } } — bodies given a look of their own (see lookOf)
  *               vars: [{ name, x: expression, kind: 'len' | 'ang' | 'num' }] — named dimensions
  *   feature     { id, type, name, sup?: suppressed, x?: { field: { e: expression with names, kind, signed? } }, ... }
  *     import    { file: key in doc.files } — the solids of a STEP file, one body each
@@ -6235,6 +6284,9 @@ function encode3MF(meshes) {
 	const enc = new TextEncoder();
 	let objs = '',
 		items = '';
+	// colours: a list the objects point into (its id comes after theirs)
+	const colors = [...new Set(meshes.map(m => m.color).filter(Boolean))],
+		colorsId = meshes.length + 1;
 	meshes.forEach((m, k) => {
 		const id = k + 1;
 		let vs = '',
@@ -6245,7 +6297,7 @@ function encode3MF(meshes) {
 			ts += `<triangle v1="${m.idx[i]}" v2="${m.idx[i + 1]}" v3="${m.idx[i + 2]}"/>`;
 		const name = (m.name || 'Body' + id).replace(/[<&"]/g, '');
 		objs +=
-			`<object id="${id}" name="${name}" type="model">` +
+			`<object id="${id}" name="${name}" type="model"${m.color ? ` pid="${colorsId}" pindex="${colors.indexOf(m.color)}"` : ''}>` +
 			`<mesh><vertices>${vs}</vertices><triangles>${ts}</triangles></mesh></object>`;
 		items += `<item objectid="${id}"/>`;
 	});
@@ -6255,7 +6307,7 @@ function encode3MF(meshes) {
 	const model =
 		XML +
 		'<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">' +
-		`<resources>${objs}</resources><build>${items}</build></model>`;
+		`<resources>${colors.length ? `<basematerials id="${colorsId}">${colors.map(c => `<base name="${c}" displaycolor="${c.toUpperCase()}"/>`).join('')}</basematerials>` : ''}${objs}</resources><build>${items}</build></model>`;
 	const ct =
 		XML +
 		'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
@@ -6530,6 +6582,60 @@ const newKernel = name => ({
 });
 // everything drawn for bodies, in every view
 const allBodies = () => app.kernels.flatMap(K => K.built.bodies);
+// Isolate: only these bodies are shown, until it is ended; then what was hidden before is hidden again
+function isolate(ids) {
+	app.isolated ||= new Set(app.hiddenBodies);
+	const shown = new Set(ids);
+	app.hiddenBodies = new Set(app.built.bodies.map(b => b.id).filter(id => !shown.has(id)));
+	bodiesShown();
+	hint(`Isolated ${bodyNames(ids)} — right-click for End isolate`);
+}
+function endIsolate() {
+	app.hiddenBodies = app.isolated;
+	app.isolated = null;
+	bodiesShown();
+	hint('Isolate ended');
+}
+// what is shown has changed
+function bodiesShown() {
+	showBodies();
+	shadowsChanged();
+	renderTree();
+	app.tool?.onShown?.();
+}
+const bodyNames = ids => ids.map(id => bodyById(id)?.name || '?').join(', ');
+// the bodies a right-click on this one means: the selected ones if it is among them
+const bodiesMeant = id => {
+	const sel = [...new Set(app.sel.map(x => x.body).filter(Boolean))];
+	return sel.includes(id) ? sel : [id];
+};
+// right-click menu of a body, in the model tree or the view (id: null: not on a body)
+function bodyMenu(id) {
+	const items = [];
+	if (id && bodyById(id)) {
+		const ids = bodiesMeant(id),
+			hidden = ids.every(k => app.hiddenBodies.has(k));
+		items.push({ label: 'Appearance…', fn: () => setTool('look', ids) });
+		if (app.built.bodies.length > ids.length) items.push({ label: 'Isolate', fn: () => isolate(ids) });
+		items.push({
+			label: hidden ? 'Show' : 'Hide',
+			fn: () => {
+				ids.forEach(k => (hidden ? app.hiddenBodies.delete(k) : app.hiddenBodies.add(k)));
+				bodiesShown();
+			}
+		});
+	}
+	if (app.isolated) items.push({ label: 'End isolate', fn: endIsolate });
+	else if (app.hiddenBodies.size)
+		items.push({
+			label: 'Show all bodies',
+			fn: () => {
+				app.hiddenBodies.clear();
+				bodiesShown();
+			}
+		});
+	return items;
+}
 // show / hide bodies as set in the model tree
 const showBodies = () => allBodies().forEach(b => (b.group.visible = !app.hiddenBodies.has(b.id)));
 // where a face sketch or construction plane is, until the kernels say so (null: forget it)
@@ -6572,6 +6678,8 @@ const app = {
 		return this.kernel.built;
 	},
 	hiddenBodies: new Set(), // body ids hidden in the model tree
+	isolated: null, // while bodies are isolated: the ids hidden before
+	lookDraft: null, // while the Appearance panel is open: app.doc.looks as it is being changed
 	hiddenOrigin: new Set(), // origin items hidden in the model tree ('O', 'X', 'XY', ...)
 	folded: new Set(), // collapsed model-tree folders
 	showSketches: true,
@@ -7692,7 +7800,7 @@ const rollEnd = () =>
 	app.doc.roll == null ? app.doc.feats.length : Math.min(app.doc.roll, app.doc.feats.length);
 // document state as text, for undo
 function snapshot() {
-	return JSON.stringify({ feats: app.doc.feats, vars: app.doc.vars || [], roll: app.doc.roll, seq: app.doc.seq, name: app.doc.name });
+	return JSON.stringify({ feats: app.doc.feats, vars: app.doc.vars || [], looks: app.doc.looks || {}, roll: app.doc.roll, seq: app.doc.seq, name: app.doc.name });
 }
 // figures for the resource monitor: frames drawn, the last frame's time (ms, on the processor), what it drew
 // (triangles, lines, draw calls), the last rebuild's time, the kernel's memory, the last sketch solve's time
@@ -7740,6 +7848,7 @@ function redo() {
 }
 // after any document change: refresh sketches, tree and geometry
 function docChanged() {
+	dressBodies();
 	app.regCache.clear();
 	renderSketches();
 	renderTree();
@@ -8675,10 +8784,10 @@ function onKernel(K, m) {
 		applyBuild(K, m);
 		pumpKernel(K);
 		showBusy();
-	} else if (m.type === 'step' || m.type === 'parts') {
+	} else if (m.type === 'step' || m.type === 'parts' || m.type === 'clashes') {
 		const cb = K.cb[m.id];
 		delete K.cb[m.id];
-		cb && cb(null, m.buf || m.n);
+		cb && cb(null, m.buf || m.list || m.n);
 	} else if (m.type === 'error') {
 		const cb = K.cb[m.id];
 		delete K.cb[m.id];
@@ -8749,9 +8858,19 @@ function applyStatus(K, st, local) {
 // ── body display ─────────────────────────────────────────────────
 // weak machines get Lambert shading: the same pale grey look for a fraction of the
 // per-pixel cost of the physically based material
+// The look of a body the user has given it, { color: '#rrggbb', opacity }: app.doc.looks[body id]. Pieces split off and
+// copies (their ids go on from their body's: id_feature_n) look like the body they came from until given their own.
+function lookOf(id) {
+	const looks = app.lookDraft || app.doc.looks || {};
+	for (let k = id; ; ) {
+		if (looks[k]) return looks[k];
+		const up = k.replace(/_[^_]+_\d+$/, '');
+		if (up === k) return {};
+		k = up;
+	}
+}
 const bodyMat = () =>
 	new (LOW_POWER ? THREE.MeshLambertMaterial : THREE.MeshStandardMaterial)({
-		color: COLORS.body,
 		...(LOW_POWER ? {} : { metalness: 0.1, roughness: 0.55 }),
 		side: THREE.DoubleSide,
 		polygonOffset: true,
@@ -8767,12 +8886,10 @@ function applyGfx(v) {
 	renderer.shadowMap.enabled = keyLight.castShadow = !low;
 	makeGround(); // its shadow catcher is drawn only with shadows
 	for (const b of allBodies()) {
-		const old = b.mesh.material,
-			m = bodyMat();
-		Object.assign(m, { transparent: old.transparent, opacity: old.opacity, depthWrite: old.depthWrite });
-		b.mesh.material = m;
-		old.dispose();
+		b.mesh.material.dispose();
+		b.mesh.material = bodyMat();
 	}
+	dressBodies();
 	shadowsChanged();
 	requestRender();
 }
@@ -8908,7 +9025,7 @@ function applyBuild(K, m) {
 		(built.pick || []).forEach(o => disposeObj(o.group));
 		built.pick = null;
 	}
-	ghostBodies();
+	dressBodies();
 	drawPaneLabels();
 	renderTree();
 	if (!active) {
@@ -9817,7 +9934,7 @@ function enterSketch(f, isNew, then) {
 	skSolve();
 	renderSketches();
 	updateOriginVisible();
-	ghostBodies();
+	dressBodies();
 	setTab('sketch');
 	app.tool = null;
 	setTool(then || 'sselect');
@@ -9854,19 +9971,25 @@ function exitSketchCommon() {
 	clearLabels('cg');
 	$('status-dof').textContent = $('status-snap').textContent = '';
 	updateOriginVisible();
-	ghostBodies();
+	dressBodies();
 	updateConBar();
 }
 // while sketching, bodies fade to see-through ghosts so the sketch plane is the focus (still snappable)
-function ghostBodies() {
+function dressBodies() {
 	requestRender();
-	const g = app.mode === 'sketch';
-	allBodies().forEach(b => {
-		Object.assign(b.mesh.material, { transparent: g, opacity: g ? 0.15 : 1, depthWrite: !g });
-		Object.assign(b.edgesObj.material, { transparent: g, opacity: g ? 0.5 : 1 });
-		b.edgesObj.material.color.setHex(g ? theme('--border-hi') : COLORS.edge);
-		b.mesh.material.needsUpdate = b.edgesObj.material.needsUpdate = true;
-	});
+	const sketching = app.mode === 'sketch',
+		ghost = sketching || app.tool?.seeThrough;
+	for (const b of allBodies()) {
+		const { color, opacity = 1 } = lookOf(b.id),
+			shown = ghost ? 0.15 : opacity,
+			m = b.mesh.material,
+			ink = b.edgesObj.material;
+		Object.assign(m, { transparent: shown < 1, opacity: shown, depthWrite: shown === 1 });
+		color ? m.color.set(color) : m.color.setHex(COLORS.body);
+		Object.assign(ink, { transparent: ghost, opacity: ghost ? 0.5 : 1 });
+		ink.color.setHex(ghost ? theme('--border-hi') : COLORS.edge);
+		m.needsUpdate = ink.needsUpdate = true;
+	}
 }
 // save the sketch into the history
 function finishSketch() {
@@ -11652,6 +11775,8 @@ const ICONS = {
 	loft: '<ellipse cx="12" cy="18" rx="8.5" ry="2.8"/><path d="M8 5.5h8"/><path d="M3.5 18L8 5.5M20.5 18L16 5.5"/>',
 	cplane: '<path d="M3.5 19l4-4h13l-4 4z" stroke-dasharray="2 2.4"/><path d="M3.5 9.5l4-4h13l-4 4z"/><path d="M12 16V11M10 13l2-2 2 2"/>',
 	vars: '<path d="M9 20c2.5 0 3-1.5 3.5-5l1.2-8c.4-2.5 1.3-3.5 3.3-3.5M8.5 10.5h7"/><path d="M16 13.5l4.5 6M20.5 13.5l-4.5 6"/>',
+	look: '<path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.6 0 2-1 1.6-2.2-.5-1.5.4-2.8 2-2.8h2.4c1.8 0 2.5-1.3 2.5-3.5 0-4.7-3.8-8.5-8.5-8.5z"/><circle cx="8" cy="11" r="1.2"/><circle cx="11.5" cy="7.5" r="1.2"/><circle cx="16" cy="9.5" r="1.2"/>',
+	clash: '<path d="M3.5 3.5h11v11h-11z"/><path d="M9.5 9.5h11v11h-11z"/><path d="M9.5 13l3.5-3.5M9.8 14.2l4.5-4.5M11.5 14.5l3-3"/>',
 	caxis: '<path d="M4 20L20 4" stroke-dasharray="5 2 1 2"/><circle cx="8.5" cy="15.5" r="1.6"/><circle cx="15.5" cy="8.5" r="1.6"/>',
 	move: '<path d="M3.5 11h9v9.5h-9z"/><path d="M15 8.5h5.5M18 6l2.5 2.5L18 11"/><path d="M8 8V3.5M5.5 6L8 3.5 10.5 6"/>',
 	split: '<path d="M3.5 8h6v12h-6z"/><path d="M14.5 4h6v12h-6z"/><path d="M12 2.5v19" stroke-dasharray="2 2.4"/>',
@@ -17912,6 +18037,217 @@ function clearMeasureLine() {
 	}
 }
 
+// Appearance: a colour and how solid a body looks. Shown at once; OK keeps it (one undo step), Cancel puts it back
+const SWATCHES = [
+	'#c8ccd2', '#8d949e', '#4a5058', '#1f2328', '#f2f2ee', '#d8c3a0', '#a9744f', '#d9b13b',
+	'#e5483f', '#f08a34', '#f2d13c', '#5fb760', '#2f9e8f', '#3d8fe0', '#4a5bd4', '#a35cc9'
+];
+registerTool({
+	name: 'look',
+	label: 'Appearance',
+	icon: ICONS.look,
+	key: null,
+	tab: 'all',
+	ctx: 'model',
+	ids: [],
+	// arg: the bodies' ids
+	activate(arg) {
+		this.ids = arg || [...new Set(app.sel.map(x => x.body).filter(Boolean))];
+		app.lookDraft = clone(app.doc.looks || {});
+		clearSel();
+		hint(this.ids.length ? 'Pick a color; click other bodies to add them' : 'Appearance: click the bodies');
+	},
+	deactivate() {
+		app.lookDraft = null;
+		app.hover = null;
+		dressBodies();
+		renderTree();
+	},
+	pick: () => pickModel({ filters: { vertex: false, edge: false, face: false, body: true }, planes: false, sketch: false }),
+	move() {
+		setHover(this.pick());
+	},
+	up(e, moved) {
+		const id = !moved && this.pick()?.body;
+		if (id) this.toggle(id);
+	},
+	toggle(id) {
+		this.ids = this.ids.includes(id) ? this.ids.filter(k => k !== id) : [...this.ids, id];
+		renderPanel();
+	},
+	change(what) {
+		for (const id of this.ids) {
+			const look = { ...lookOf(id), ...what };
+			for (const k of Object.keys(look)) if (look[k] == null) delete look[k];
+			if (look.opacity === 1) delete look.opacity;
+			// (an empty one still counts: a copy need not look like the body it came from)
+			app.lookDraft[id] = look;
+		}
+		dressBodies();
+		renderTree();
+	},
+	live(k, v, el) {
+		if (!this.ids.length) return;
+		this.change(k === 'color' ? { color: v } : { opacity: +v / 100 });
+		if (k === 'opacity') el.previousElementSibling.textContent = `Opacity ${v}%`;
+	},
+	set(k, v) {
+		if (!this.ids.length) return hint('Click the bodies first');
+		if (k === 'color') this.change({ color: v });
+		if (k === 'opacity') this.change({ opacity: Math.min(1, Math.max(0.1, +v / 100)) });
+		renderPanel();
+	},
+	act(a, el) {
+		if (a === 'rm') return this.toggle(this.ids[+el.dataset.i]);
+		if (!this.ids.length) return hint('Click the bodies first');
+		if (a === 'swatch') this.change({ color: el.dataset.color });
+		if (a === 'plain') this.change({ color: null, opacity: null });
+		renderPanel();
+	},
+	ok() {
+		const was = app.doc.looks || {},
+			now = app.lookDraft;
+		if (JSON.stringify(was) !== JSON.stringify(now)) {
+			pushUndo();
+			app.doc.looks = now;
+			markDocDot();
+		}
+		setTool('select');
+	},
+	esc() {
+		setTool('select');
+		return true;
+	},
+	panel() {
+		const { color, opacity = 1 } = this.ids.length ? lookOf(this.ids[0]) : {},
+			now = color || '#' + COLORS.body.toString(16).padStart(6, '0');
+		return {
+			title: 'Appearance',
+			html:
+				ui.sec('Bodies', ui.box(this.ids.map(id => bodyById(id)?.name || '?'), 'Click bodies in the view', !this.ids.length)) +
+				ui.sec(
+					'Color',
+					`<div class="swatches">${SWATCHES.map(c => `<button data-a="swatch" data-color="${c}" class="${c === color ? 'on' : ''}" style="background:${c}" title="${c}"></button>`).join('')}</div>`
+				) +
+				`<div class="row"><label>Any color</label><input type="color" data-f="color" data-live value="${now}"></div>` +
+				`<div class="row"><label>Opacity ${Math.round(opacity * 100)}%</label><input type="range" data-f="opacity" data-live min="10" max="100" step="5" value="${Math.round(opacity * 100)}"></div>` +
+				ui.btn('plain', 'Standard look', true),
+			ok: () => this.ok(),
+			cancel: () => setTool('select')
+		};
+	}
+});
+// Interference: where the shown bodies overlap, worked out by the kernel; the bodies turn see-through and the overlaps
+// are drawn red. Clicking one in the list shows only that one.
+registerTool({
+	name: 'clash',
+	label: 'Interference',
+	icon: ICONS.clash,
+	key: null,
+	tab: 'inspect',
+	ctx: 'model',
+	seeThrough: true,
+	activate() {
+		this.only = null;
+		clearSel();
+		dressBodies();
+		this.check();
+	},
+	deactivate() {
+		this.run = null; // an answer still to come is not wanted
+		this.clear();
+		// (the tool still counts as open here)
+		this.seeThrough = false;
+		dressBodies();
+		this.seeThrough = true;
+	},
+	clear() {
+		if (this.marks) disposeObj(this.marks);
+		this.marks = null;
+		this.list = null;
+	},
+	// the bodies changed, or others are shown
+	onBuilt() {
+		this.check();
+	},
+	onShown() {
+		this.check();
+	},
+	async check() {
+		const bodies = app.built.bodies.filter(b => !app.hiddenBodies.has(b.id)),
+			run = (this.run = {});
+		this.clear();
+		this.names = new Map(bodies.map(b => [b.id, b.name]));
+		this.err = null;
+		renderPanel();
+		if (bodies.length < 2) return hint('Interference needs two or more bodies that are shown');
+		hint('Checking for overlaps…');
+		let list = null;
+		try {
+			list = await kernelCall(app.kernel, { type: 'clashes', ids: bodies.map(b => b.id) });
+		} catch (e) {
+			if (this.run === run) this.err = friendlyKernelErr(e.message);
+		}
+		if (this.run !== run) return;
+		this.list = list;
+		if (list) {
+			const n = list.filter(x => x.pos).length;
+			hint(n ? `${n} overlap${n > 1 ? 's' : ''} found` : 'No overlaps');
+			this.marks = new THREE.Group();
+			for (const x of list) {
+				if (!x.pos) continue;
+				const g = new THREE.BufferGeometry();
+				g.setAttribute('position', new THREE.BufferAttribute(x.pos, 3));
+				g.setAttribute('normal', new THREE.BufferAttribute(x.nor, 3));
+				g.setIndex(new THREE.BufferAttribute(x.idx, 1));
+				x.mark = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: 0xff3030, emissive: 0x701010, side: THREE.DoubleSide }));
+				this.marks.add(x.mark);
+			}
+			gPrev.add(this.marks);
+		}
+		this.show();
+	},
+	show() {
+		(this.list || []).forEach((x, i) => x.mark && (x.mark.visible = this.only == null || this.only === i));
+		requestRender();
+		renderPanel();
+	},
+	act(a, el) {
+		if (a !== 'one') return;
+		const i = +el.dataset.i;
+		this.only = this.only === i ? null : i;
+		this.show();
+	},
+	extraHi() {
+		const x = this.list?.[this.only];
+		return x ? [x.a, x.b].map(body => [{ k: 'body', body }, 0x8899aa]) : [];
+	},
+	panel() {
+		const n = this.names?.size || 0,
+			name = id => escapeHtml(this.names.get(id) || '?');
+		let h;
+		if (n < 2) h = ui.help('Two or more bodies must be shown.');
+		else if (this.err) h = `<div class="err-msg">⚠ ${escapeHtml(this.err)}</div>`;
+		else if (!this.list) h = ui.help(`Checking ${n} bodies…`);
+		else if (!this.list.length) h = ui.sec(`${n} bodies checked`, '<div class="t-ok">No overlaps</div>');
+		else
+			h =
+				ui.sec(
+					`${n} bodies checked`,
+					'<div class="selbox">' +
+						this.list
+							.map(
+								(x, i) =>
+									`<div class="it clash${this.only === i ? ' on' : ''}" data-a="one" data-i="${i}"><span>${name(x.a)} × ${name(x.b)}</span>` +
+									`<span>${x.pos ? fmtQuantity(x.volume, 3) : x.err}</span></div>`
+							)
+							.join('') +
+						'</div>'
+				) + ui.note('Bodies that only touch do not count. Click one to see it alone.');
+		return { title: 'Interference', html: h, cancel: () => setTool('select') };
+	}
+});
+
 registerTool({
 	name: 'props',
 	label: 'Mass',
@@ -18058,7 +18394,7 @@ const TOOLBAR = {
 		'|',
 		'vars'
 	],
-	inspect: ['select', '|', 'measure', 'props']
+	inspect: ['select', '|', 'measure', 'props', 'clash']
 };
 // tools whose pop-up was only a mode picker: the mode now lives in a chevron
 // flyout on the toolbar button, and the pop-up is the sketch status only
@@ -18315,6 +18651,11 @@ $('tp-x').onclick = () => {
 	else hidePanel();
 };
 const panelBody = $('tool-panel-content');
+// fields that act while they are being dragged (colour, slider): the panel stays as it is under the mouse until they are let go
+panelBody.addEventListener('input', e => {
+	const el = e.target;
+	if ('live' in el.dataset) app.tool?.live?.(el.dataset.f, el.value, el);
+});
 panelBody.addEventListener('change', e => {
 	const el = e.target;
 	if (el.dataset.f) app.tool?.set?.(el.dataset.f, el.type === 'checkbox' ? el.checked : el.value, el);
@@ -18447,14 +18788,14 @@ function drawTree() {
 	h += folder(
 		'bodies',
 		0,
-		`Bodies (${app.built.bodies.length})`,
-		'',
+		`Bodies (${app.built.bodies.length})${app.isolated ? ' · isolated' : ''}`,
+		app.isolated ? '<span class="eye" data-endiso title="End isolate">×</span>' : '',
 		app.built.bodies
 			.map(b =>
 				row(
 					1,
 					`data-body="${b.id}"`,
-					treeIc('body'),
+					treeIc('body').replace('class="ic ', `style="${lookOf(b.id).color ? 'color:' + lookOf(b.id).color : ''}" class="ic `),
 					escapeHtml(b.name),
 					eye('eye', b.id, app.hiddenBodies.has(b.id))
 				)
@@ -18503,6 +18844,7 @@ function markTreeSel() {
 	});
 }
 treeEl.addEventListener('click', e => {
+	if (e.target.closest('[data-endiso]')) return endIsolate();
 	const eye = e.target.closest('[data-eye],[data-skeye],[data-oeye]');
 	if (eye) {
 		if (eye.dataset.oeye) return toggleOrigin(eye.dataset.oeye.split(','));
@@ -18510,8 +18852,7 @@ treeEl.addEventListener('click', e => {
 			const id = eye.dataset.eye;
 			app.hiddenBodies.has(id) ? app.hiddenBodies.delete(id) : app.hiddenBodies.add(id);
 			const b = bodyById(id);
-			if (b) b.group.visible = !app.hiddenBodies.has(id);
-			shadowsChanged();
+			if (b) bodiesShown();
 		} else {
 			const f = featById(eye.dataset.skeye);
 			f.hidden = !f.hidden;
@@ -18556,6 +18897,15 @@ treeEl.addEventListener('dblclick', e => {
 // right-click a sketch in the model tree: the same menu as its history tile (Edit, Redefine plane …)
 treeEl.addEventListener('contextmenu', e => {
 	e.preventDefault();
+	const body = e.target.closest('[data-body]')?.dataset.body;
+	if (body && app.mode !== 'sketch') {
+		if (!app.tool?.isFeature && !app.sel.some(x => x.body === body)) {
+			app.sel = [{ k: 'body', body }];
+			markTreeSel();
+			refreshHi();
+		}
+		return openMenu(e.clientX, e.clientY, bodyMenu(body));
+	}
 	const it = e.target.closest('[data-sketch]');
 	if (!it || tlLocked()) return;
 	selectTile(it.dataset.sketch);
@@ -19015,16 +19365,12 @@ function canvasMenu(x, y) {
 		if (face) items.push({ label: 'Project face edges', fn: () => projectFace(face) });
 		items.push({ label: 'Look at sketch', fn: () => viewDir(activeSketch().B.n) });
 	}
-	else if (app.hiddenBodies.size)
-		items.push({
-			label: 'Show all bodies',
-			fn: () => {
-				app.hiddenBodies.clear();
-				showBodies();
-				shadowsChanged();
-				renderTree();
-			}
-		});
+	else {
+		const it = pickModel({ sketch: false, planes: false }),
+			more = bodyMenu(it?.body);
+		if (items.length && more.length) items.push('-');
+		items.push(...more);
+	}
 	if (items.length) openMenu(x, y, items);
 }
 
@@ -19110,6 +19456,7 @@ const ACTIONS = {
 		app.redo = [];
 		app.dirty = false;
 		app.hiddenBodies.clear();
+		app.isolated = null;
 		clearSel();
 		setTool('select');
 		docChanged();
@@ -19246,8 +19593,7 @@ function setTheme(t) {
 	makeGround(); // grid and shadow catcher, rebuilt in the new colours
 	viewCube.retheme();
 	originMarks.O.userData.base = theme('--text');
-	allBodies().forEach(b => b.mesh.material.color.setHex(COLORS.body));
-	ghostBodies(); // edge ink (and the see-through look while sketching)
+	dressBodies(); // body colour and edge ink
 	if (app.sk) {
 		app.sk._grid = null; // the sketch grid is rebuilt in the new colours
 		renderSk();
@@ -19731,6 +20077,8 @@ function readNano(txt) {
 	}
 	if (d.doc.vars != null && !(Array.isArray(d.doc.vars) && d.doc.vars.every(v => /^[a-z_]\w*$/i.test(v?.name) && typeof v.x === 'string' && UNIT_OF[v.kind])))
 		throw new Error('File is damaged: named dimensions');
+	if (d.doc.looks != null && !Object.values(d.doc.looks).every(l => l && (l.color == null || /^#[0-9a-f]{6}$/i.test(l.color)) && (l.opacity == null || (l.opacity > 0 && l.opacity <= 1))))
+		throw new Error('File is damaged: body colors');
 	const roll = d.doc.roll;
 	if (roll != null && !(Number.isInteger(roll) && roll >= 0 && roll <= d.doc.feats.length))
 		throw new Error('File is damaged: history marker');
@@ -19882,7 +20230,7 @@ async function saveFile() {
 		format: 'nanocad',
 		version: FILE_VERSION,
 		units: app.units,
-		doc: { name: app.doc.name, feats: app.doc.feats, vars: app.doc.vars || [], roll: app.doc.roll, seq: app.doc.seq }
+		doc: { name: app.doc.name, feats: app.doc.feats, vars: app.doc.vars || [], looks: app.doc.looks || {}, roll: app.doc.roll, seq: app.doc.seq }
 	};
 	// STEP files still used by a feature are saved with it
 	const used = stepFilesUsed();
@@ -20024,6 +20372,7 @@ function openText(txt, fileName = 'Untitled') {
 			name: String(doc.name || fileName.replace(/\.\w+$/, '')),
 			feats: doc.feats,
 			vars: doc.vars || [],
+			looks: doc.looks || {},
 			roll: doc.roll ?? null,
 			seq: doc.seq || 1000,
 			files: doc.files
@@ -20052,7 +20401,7 @@ function openDoc(doc, units, msg) {
 			$('pref-units').value = units;
 			applyPrefs();
 		}
-		Object.assign(app, { undo, redo, dirty, hiddenBodies: new Set(hidden) });
+		Object.assign(app, { undo, redo, dirty, hiddenBodies: new Set(hidden), isolated: null });
 		clearSel();
 		setTool('select');
 		docChanged();
@@ -20075,23 +20424,30 @@ function openDoc(doc, units, msg) {
 		setTimeout(() => fitAll(VIEWS[app.openView].clone()), 400);
 	}
 }
-// export visible bodies as STEP, STL or 3MF
+// '#rrggbb' → [r, g, b], 0..1
+const hexRgb = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16) / 255);
+// export visible bodies as STEP, STL or 3MF (with their colours, but STL has none)
 async function exportFile(kind) {
 	const K = app.kernel,
 		by = app.kernels.length > 1 ? ` (${K.name})` : ''; // side by side: from the active view
 	const bodies = app.built.bodies.filter(b => b.group.visible);
 	if (!bodies.length) return hint('Nothing to export');
 	if (kind === 'step') {
+		const colors = {};
+		for (const { id } of bodies) {
+			const { color, opacity = 1 } = lookOf(id);
+			if (color || opacity < 1) colors[id] = [...hexRgb(color || '#' + COLORS.body.toString(16).padStart(6, '0')), opacity];
+		}
 		try {
 			hint('Exporting STEP…');
-			const buf = await kernelCall(K, { type: 'step', ids: bodies.map(b => b.id) }); // hidden bodies stay out
+			const buf = await kernelCall(K, { type: 'step', ids: bodies.map(b => b.id), colors }); // hidden bodies stay out
 			if (await download(safeName() + '.step', buf, 'application/step')) hint('Exported STEP' + by);
 		} catch (e) {
 			hint('STEP export failed: ' + friendlyKernelErr(e.message));
 		}
 		return;
 	}
-	const meshes = bodies.map(b => ({ name: b.name, pos: b.data.pos, idx: b.data.idx }));
+	const meshes = bodies.map(b => ({ name: b.name, color: lookOf(b.id).color, pos: b.data.pos, idx: b.data.idx }));
 	const ok =
 		kind === 'stl'
 			? await download(safeName() + '.stl', encodeSTL(meshes), 'model/stl')

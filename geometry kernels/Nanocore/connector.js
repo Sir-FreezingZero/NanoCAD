@@ -152,8 +152,14 @@ nanocadKernel('Nanocore', {
             },
             memory: () => k.memory().used,
             writeStep(bodies) {
-                bodies.forEach(b => k.setName(b.shape, b.name));
-                const root = bodies.length === 1 ? bodies[0].shape : k.compound(bodies.map(b => b.shape));
+                // (names and colours stay on a shape, so each goes on a fresh copy)
+                const shapes = bodies.map(({ shape, name, color }) => {
+                    const s = k.translate(shape, [0, 0, 0]);
+                    k.setName(s, name);
+                    if (color) k.setColor(s, color);
+                    return s;
+                });
+                const root = shapes.length === 1 ? shapes[0] : k.compound(shapes);
                 return new TextEncoder().encode(k.exportStep(root)).buffer;
             },
             tidy(holders) {
