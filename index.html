@@ -2156,6 +2156,13 @@ body {
   min-height: 0;
 }
 
+.vars-win { width: 430px; }
+.vars-list { width: 100%; border-spacing: 0 2px; font-size: 11px; }
+.vars-list input, .vars-list select { width: 100%; }
+.vars-list td { padding: 0 3px; white-space: nowrap; }
+.vars-list td:nth-child(1) { width: 27%; }
+.vars-list td:nth-child(2) { width: 34%; }
+.fx { color: var(--accent); font-style: normal; text-transform: none; }
 .ask-msg {
   line-height: 1.5;
   color: var(--text);
@@ -2460,6 +2467,16 @@ body {
   </div>
  </div>
 </div>
+<div id="vars-modal" class="modal" hidden>
+ <div class="modal-content vars-win surface">
+  <div class="head"><span>Named dimensions</span><button class="close-btn">×</button></div>
+  <div class="modal-body">
+   <table id="vars-list" class="vars-list"></table>
+   <div id="vars-note" class="warn-msg"></div>
+   <div class="note">Use a name in any number field or sketch dimension: <i>wall</i>, <i>wall * 2 + 1</i>. Typing <i>wall = 3</i> there makes the name too.</div>
+  </div>
+ </div>
+</div>
 <div id="ask-modal" class="modal" hidden>
  <div class="modal-content surface">
   <div class="modal-body">
@@ -2483,11 +2500,11 @@ body {
    <b>Keys everywhere:</b> Space select · F fit · 1–4 views · Enter OK · Esc cancel · Del delete ·
    Ctrl+Z / Ctrl+Y undo / redo · Ctrl+S save · Ctrl+O open.<br>
    <b>While sketching:</b> L line · R rectangle · C circle · Y ellipse · A arc · N polygon · K slot ·
-   B spline · J point · T trim · W extend · U sketch fillet · O offset · G transform ·
+   B spline · J point · T trim · W extend · U sketch fillet · O offset · G move · V copy ·
    P project body edges (click a face for all its edges) · I mirror · X construction · D dimension ·
    E extrude / Q revolve (finish the sketch first).<br>
    <b>Modelling:</b> S sketch · E extrude · Q revolve · W sweep · O loft · I mirror · Y linear pattern ·
-   G fillet · H chamfer · X split body · B boolean · M measure.<br><br>
+   G fillet · H chamfer · V move / copy / rotate bodies · X split body · B boolean · M measure.<br><br>
    The Arc tool's chevron switches between 3 Point, Centre and Tangent modes; a tangent arc continues
    smoothly from the line or arc that ends at the first picked point.
    The Sketch Fillet tool (U) rounds or bevels the corner where two lines meet — type the size as digits
@@ -2517,7 +2534,8 @@ body {
    horizontal, left / right = vertical), click or just type the value. Right-click a dimension for
    its options; double-click it to change the value. In feature tools, typing a number fills in the
    main value (distance, radius…); Enter applies.
-   Value fields outside sketches accept expressions and units: <i>20*2</i>, <i>1 in</i>, <i>45 deg</i>.
+   Value fields and sketch dimensions accept expressions, units and names: <i>20*2</i>, <i>1 in</i>, <i>45 deg</i>,
+   <i>wall * 2</i>; <i>wall = 3</i> makes a name. Names lists them all: change one, and everything that uses it follows.
   </div>
  </div>
 </div>
@@ -2567,7 +2585,7 @@ const setShape = (b, shape) => {
 	b.ver = ++shapeVer;
 };
 let finalBodies = [];
-let planes = {}; // sketch id -> resolved basis {o,x,y,n}
+let planes = {}; // sketch or construction plane id -> basis {o,x,y,n}, construction axis id -> line {o,v}, as resolved in this build
 // 3D vector helpers on [x, y, z] arrays
 const add3 = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const mul3 = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
@@ -2689,6 +2707,8 @@ function bboxDiag(shape) {
 	}
 }
 // Re-finding stored edge / face references after earlier features changed:
+//   0. moved: the body has its old size in another place, so its edges and faces have gone with it (one of them may
+//      well be where another was: a body moved by its own width)
 //   1. exact: the same place (within a tiny tolerance)
 //   2. references that stored their body's bounding box (box): compare positions as fractions of the box,
 //      so "the top front edge" is still found after the box gets longer or taller (same type and direction)
@@ -2722,6 +2742,11 @@ function chordDir(c) {
 	const l = Math.hypot(...v);
 	return l < 1e-9 ? null : v.map(x => x / l);
 }
+// how far a box of the same size (as near as a meshed and an exact one agree) has moved; null if it has not, or changed
+function movedBy(was, now, diag) {
+	const d = [0, 1].map(i => sub3(now[i], was[i]));
+	return dist3(d[0], d[1]) < 0.01 * diag && Math.max(...d.map(x => Math.hypot(...x))) > 0.01 * diag ? mul3(add3(d[0], d[1]), 0.5) : null;
+}
 // steps 1-3 for either kind: cur = candidates; exactSc(c, s) = distance for step 1; like(c, s) = same type
 // and direction (the only candidates for steps 2 / 3, and for step 1 too unless exactAll); pos(c) = position
 function matchRefs(shape, sigs, cur, { what, exactAll, exactSc, like, pos }) {
@@ -2729,7 +2754,11 @@ function matchRefs(shape, sigs, cur, { what, exactAll, exactSc, like, pos }) {
 		box = boundsOf(shape);
 	return sigs.map(s => {
 		const same = cur.filter(c => like(c, s)),
-			hit = clearWinner(
+			by = s.box && box && movedBy(s.box, box, diag),
+			gone = by && Object.fromEntries(['a', 'b', 'm', 'c'].filter(k => s[k]).map(k => [k, add3(s[k], by)])),
+			along = by && clearWinner(same.map(c => ({ c, sc: exactSc(c, { ...s, ...gone }) })), 0.01 * diag, (a, b) => b > 1.5 * a + 1e-9);
+		if (along) return along.c;
+		const hit = clearWinner(
 				(exactAll ? cur : same).map(c => ({ c, sc: exactSc(c, s) })),
 				1e-4 * diag + 1e-6,
 				() => true
@@ -2823,35 +2852,34 @@ function onCircle(e, was, k) {
 	return Math.abs(out) < 1e-6 * r ** 3 ? p : e[k];
 }
 let refPos = {}; // sketch id -> { pts: {point id: [x, y, z]}, rads: {constraint id: r} }
+// where one such reference is now: a point, or (k 'r') a radius
+function bodyRef(bodies, r) {
+	const b = bodies.find(x => x.id === r.e.body);
+	if (!b) throw new Error('body gone');
+	const e = matchEdges(b.shape, [r.e])[0],
+		{ a, b: z } = e;
+	// the matched edge may run the other way: compare its ends with the stored ones
+	// (as fractions of the body box when the reference has one, so a grown body still compares)
+	const box = r.e.box && boundsOf(b.shape),
+		at = (p, bx) => (box ? inBox(p, bx) : p),
+		rev =
+			dist3(at(a, box), at(r.e.b, r.e.box)) + dist3(at(z, box), at(r.e.a, r.e.box)) <
+			dist3(at(a, box), at(r.e.a, r.e.box)) + dist3(at(z, box), at(r.e.b, r.e.box));
+	if ('abm'.includes(r.k) && isRound(e) && isRound(r.e)) return onCircle(e, r.e, r.k);
+	if (r.k === 'a') return rev ? z : a;
+	if (r.k === 'b') return rev ? a : z;
+	if (r.k === 'm') return e.m;
+	if (r.k === 't') return kernel.edgePoint(e, rev ? 1 - r.t : r.t);
+	const c = circleCentre3(a, kernel.edgePoint(e, 1 / 3), kernel.edgePoint(e, 2 / 3));
+	if (!c) throw new Error('not a circle');
+	return r.k === 'c' ? c : dist3(c, a);
+}
 function resolveSketchRefs(bodies, f) {
 	const out = { pts: {}, rads: {} };
 	let lost = 0;
 	for (const r of f.refs) {
 		try {
-			const b = bodies.find(x => x.id === r.e.body);
-			if (!b) throw new Error('body gone');
-			const e = matchEdges(b.shape, [r.e])[0],
-				{ a, b: z } = e;
-			// the matched edge may run the other way: compare its ends with the stored ones
-			// (as fractions of the body box when the reference has one, so a grown body still compares)
-			const box = r.e.box && boundsOf(b.shape),
-				at = (p, bx) => (box ? inBox(p, bx) : p),
-				rev =
-					dist3(at(a, box), at(r.e.b, r.e.box)) + dist3(at(z, box), at(r.e.a, r.e.box)) <
-					dist3(at(a, box), at(r.e.a, r.e.box)) + dist3(at(z, box), at(r.e.b, r.e.box));
-			let p = null;
-			if ('abm'.includes(r.k) && isRound(e) && isRound(r.e)) p = onCircle(e, r.e, r.k);
-			else if (r.k === 'a') p = rev ? z : a;
-			else if (r.k === 'b') p = rev ? a : z;
-			else if (r.k === 'm') p = e.m;
-			else if (r.k === 't') p = kernel.edgePoint(e, rev ? 1 - r.t : r.t);
-			else {
-				const c = circleCentre3(a, kernel.edgePoint(e, 1 / 3), kernel.edgePoint(e, 2 / 3));
-				if (!c) throw new Error('not a circle');
-				if (r.k === 'c') p = c;
-				else out.rads[r.id] = dist3(c, a);
-			}
-			if (p) out.pts[r.id] = p;
+			(r.k === 'r' ? out.rads : out.pts)[r.id] = bodyRef(bodies, r);
 		} catch {
 			lost++;
 		}
@@ -2956,7 +2984,8 @@ function featureSolid(f, bodies) {
 	} else if (f.kind === 'revolve') {
 		// axis: an origin axis (point + direction), or two points in a sketch placed on its plane as it is now
 		let O, D0;
-		if (f.axis.d) [O, D0] = [f.axis.o, f.axis.d];
+		if (f.axis.on) ({ o: O, v: D0 } = builtOf(f.axis.on));
+		else if (f.axis.d) [O, D0] = [f.axis.o, f.axis.d];
 		else {
 			const B = planes[f.axis.pl] || f.axis.basis;
 			O = sketchToWorld(B, f.axis.a);
@@ -2996,7 +3025,7 @@ function featureSolid(f, bodies) {
 	} else if (f.kind === 'loft') {
 		if (f.sections.length < 2) throw new Error('Pick at least two sections');
 		const tool = kernel.loft(
-			f.sections.map(s => loop3(s.basis, s.outer)),
+			f.sections.map(s => loop3(basisOf(s), s.outer)),
 			!!f.ruled
 		);
 		if (!tool || isEmpty(tool)) throw new Error('Loft failed');
@@ -3177,7 +3206,10 @@ function splitBodies(bodies, f, warn) {
 		return b;
 	};
 	const tools = f.by.map(x => {
-		if (x.k === 'plane') return { solid: halfSpace(x.o, x.n, reach) };
+		if (x.k === 'plane') {
+			const B = refPlane(bodies, x);
+			return { solid: halfSpace(B.o, B.n, reach) };
+		}
 		if (x.k === 'body') return { solid: copyOf(bodyOf(x.body).shape), id: x.body };
 		if (x.k === 'curve') return { solid: besideCurve(x.segs, x.n, reach) };
 		const face = matchFaces(bodyOf(x.body).shape, [x])[0];
@@ -3226,6 +3258,161 @@ function splitBodies(bodies, f, warn) {
 	tools.forEach(t => free(t.solid));
 	if (missed.length === mine.length) throw new Error('Nothing was split: the splitter does not pass through ' + missed.join(', '));
 	if (missed.length) warn.note = 'Not split: ' + missed.join(', ');
+}
+// ── moving, turning and copying bodies ──
+// how: 'move' (by the vector d) or 'turn' (by angle about axis: a line reference, or { mid: direction } through the
+// middle of the bodies). copies: 0 moves the bodies themselves; else they stay and that many copies follow, each one
+// step further
+function moveBodies(bodies, f, warn) {
+	const mine = bodies.filter(b => f.target.includes(b.id));
+	if (mine.length < f.target.length) throw new Error('A picked body is missing');
+	let step;
+	if (f.how === 'turn') {
+		let line;
+		if (f.axis.mid) {
+			const all = mine.map(b => kernel.bounds(b.shape)),
+				mid = [0, 1, 2].map(i => (Math.min(...all.map(x => x[0][i])) + Math.max(...all.map(x => x[1][i]))) / 2);
+			line = { o: mid, v: f.axis.mid };
+		} else line = refLine(bodies, f.axis);
+		step = (s, k) => kernel.turn(s, f.angle * k, line.o, line.v);
+	} else step = (s, k) => kernel.move(s, mul3(f.d, k));
+	const still = f.how === 'turn' ? Math.abs(f.angle % 360) < 1e-9 : Math.hypot(...f.d) < 1e-9;
+	if (!f.copies) {
+		if (!still) mine.forEach(b => setShape(b, step(b.shape, 1)));
+		return;
+	}
+	if (still) warn.note = 'The copies are in the same place as the original';
+	for (const b of mine) {
+		const made = [];
+		for (let k = 1, n = 2; k <= f.copies; k++, n++) {
+			while (bodies.some(x => x.name === `${b.name} (${n})`)) n++;
+			made.push({ id: `${b.id}_${f.id}_${k}`, name: `${b.name} (${n})`, shape: step(b.shape, k), ver: ++shapeVer });
+		}
+		bodies.splice(bodies.indexOf(b) + 1, 0, ...made);
+	}
+}
+// ── construction planes and axes ──
+// References: { on: id of a construction feature } · { basis } (origin plane) · { o, v } (origin axis) · { p } (origin
+// point) · { q | a, b, pl, basis } (a point or line of a sketch) · a face ({ body, c, n, … }) or an edge
+// ({ body, a, b, m, … }) · { e: edge, k } (a point of a body, as in sketches)
+function builtOf(id) {
+	if (!planes[id]) throw new Error('A construction plane or axis it uses is missing');
+	return planes[id];
+}
+// the plane through p with normal n; its origin is the point nearest the world's (as for a sketch on a face), its x
+// direction x, or the world axis that lies flattest in it
+function planeAt(p, n, x) {
+	const z = unit3(n),
+		u = x || [[1, 0, 0], [0, 1, 0], [0, 0, 1]].reduce((a, q) => (Math.abs(dot3(q, z)) < Math.abs(dot3(a, z)) - 1e-9 ? q : a)),
+		ux = unit3(sub3(u, mul3(z, dot3(u, z))));
+	return { o: x ? p : mul3(z, dot3(p, z)), x: ux, y: cross3(z, ux), n: z };
+}
+const faceNow = (bodies, r) => {
+	const b = bodies.find(x => x.id === r.body);
+	if (!b) throw new Error('The body it was made from is missing');
+	return matchFaces(b.shape, [r])[0];
+};
+function refPlane(bodies, r) {
+	if (r.on) return builtOf(r.on);
+	if (r.basis) return r.basis;
+	const f = faceNow(bodies, r);
+	if (f.t !== 'PLANE') throw new Error('The face is not flat');
+	return planeAt(f.c, f.n);
+}
+// an axis has no direction of its own on a round face or edge: the one with its largest part positive
+const forward = v => (v.reduce((a, x) => (Math.abs(x) > Math.abs(a) + 1e-9 ? x : a), 0) < 0 ? mul3(v, -1) : v);
+function refLine(bodies, r) {
+	if (r.on) return builtOf(r.on);
+	if (r.v) return r;
+	if (r.pl) {
+		const B = basisOf(r),
+			o = sketchToWorld(B, r.a);
+		return { o, v: unit3(sub3(sketchToWorld(B, r.b), o)) };
+	}
+	let ring;
+	if (r.n) {
+		const f = faceNow(bodies, r);
+		if (!['CYLINDRE', 'CONE', 'TORUS'].includes(f.t)) throw new Error('The face has no axis');
+		ring = u => kernel.facePoint(f, u, 0.5);
+	} else {
+		const b = bodies.find(x => x.id === r.body);
+		if (!b) throw new Error('The body it was made from is missing');
+		const e = matchEdges(b.shape, [r])[0];
+		if (e.t === 'LINE') {
+			const v = unit3(sub3(e.b, e.a));
+			return { o: e.a, v: dot3(v, sub3(r.b, r.a)) < 0 ? mul3(v, -1) : v };
+		}
+		if (e.t !== 'CIRCLE') throw new Error('The edge is not straight or round');
+		ring = t => kernel.edgePoint(e, t);
+	}
+	const [a, b, c] = [0.05, 0.35, 0.65].map(ring),
+		o = circleCentre3(a, b, c);
+	if (!o) throw new Error('This face is too narrow to have an axis');
+	return { o, v: forward(unit3(cross3(sub3(b, a), sub3(c, a)))) };
+}
+function refPoint(bodies, r) {
+	if (r.p) return r.p;
+	if (r.pl) return sketchToWorld(basisOf(r), r.q);
+	return bodyRef(bodies, r);
+}
+// a construction feature (how, refs): planes { o, x, y, n }, axes { o, v }
+function construct(bodies, f) {
+	const plane = i => refPlane(bodies, f.refs[i]),
+		line = i => refLine(bodies, f.refs[i]),
+		point = i => refPoint(bodies, f.refs[i]);
+	const same = 1e-7;
+	switch (f.how) {
+		case 'off': {
+			// (a face's plane keeps the axes it was made with, and follows the face along its normal)
+			let B = plane(0);
+			if (f.basis) B = { ...f.basis, o: add3(f.basis.o, mul3(f.basis.n, dot3(sub3(B.o, f.basis.o), f.basis.n))) };
+			return { ...B, o: add3(B.o, mul3(B.n, f.off)) };
+		}
+		case 'angle': {
+			// through the line, turned about it from the direction of the plane
+			const { o, v } = line(0),
+				n0 = plane(1).n,
+				flat = sub3(n0, mul3(v, dot3(n0, v)));
+			if (Math.hypot(...flat) < same) throw new Error('The line is square to the plane: pick one that lies along it');
+			const u = unit3(flat),
+				a = (f.angle * Math.PI) / 180;
+			return planeAt(o, add3(mul3(u, Math.cos(a)), mul3(cross3(v, u), Math.sin(a))), v);
+		}
+		case 'mid': {
+			// halfway between two planes: parallel ones, or the one that halves the angle between two others
+			const [A, B] = [plane(0), plane(1)],
+				w = cross3(A.n, B.n);
+			if (Math.hypot(...w) < same) return planeAt(mul3(add3(A.o, B.o), 0.5), A.n);
+			const { o } = meetLine(A, B);
+			return planeAt(o, f.flip ? add3(A.n, B.n) : sub3(A.n, B.n), unit3(w));
+		}
+		case '3pt': {
+			const [a, b, c] = [point(0), point(1), point(2)],
+				n = cross3(sub3(b, a), sub3(c, a));
+			if (Math.hypot(...n) < same * Math.max(1, dist3(a, b) * dist3(a, c))) throw new Error('The three points are in one line');
+			return planeAt(a, n, unit3(sub3(b, a)));
+		}
+		case 'line':
+			return line(0);
+		case '2pt': {
+			const [a, b] = [point(0), point(1)];
+			if (dist3(a, b) < same) throw new Error('The two points are the same');
+			return { o: a, v: unit3(sub3(b, a)) };
+		}
+		case '2pl':
+			return meetLine(plane(0), plane(1));
+		case 'square':
+			return { o: point(1), v: plane(0).n };
+	}
+	throw new Error('Unknown construction');
+}
+// the line two planes meet in; its origin is the point of it nearest the world's
+function meetLine(A, B) {
+	const w = cross3(A.n, B.n),
+		ww = dot3(w, w);
+	if (ww < 1e-14) throw new Error('The two planes are parallel');
+	const p = mul3(add3(mul3(cross3(B.n, w), dot3(A.o, A.n)), mul3(cross3(w, A.n), dot3(B.o, B.n))), 1 / ww);
+	return { o: p, v: unit3(w) };
 }
 // ── booleans between bodies ──
 // op 'join': f.target become one body; 'int': what they all share; 'cut': f.tools are taken out of every one of
@@ -3301,6 +3488,7 @@ function applyFeature(bodies, f) {
 		const refWarn = lostRefs
 			? `${lostRefs} body reference(s) lost — those sketch points stay where they were; edit the sketch and click Break lost links`
 			: null;
+		if (f.on) planes[f.id] = builtOf(f.on);
 		if (!f.basis) return refWarn;
 		planes[f.id] = f.basis;
 		if (!f.face) return refWarn;
@@ -3318,6 +3506,17 @@ function applyFeature(bodies, f) {
 			d = dot3(sub3(c, B.o), B.n);
 		planes[f.id] = { ...B, o: add3(B.o, mul3(B.n, d)) };
 		return refWarn;
+	} else if (f.kind === 'construct') {
+		try {
+			planes[f.id] = construct(bodies, f);
+		} catch (e) {
+			// what it was made from is gone: it stays where it was
+			if (isFatal(e) || !f.at) throw e;
+			planes[f.id] = f.at;
+			return `${(e && e.message) || e} — it stays where it was`;
+		}
+	} else if (f.kind === 'move') {
+		moveBodies(bodies, f, warn);
 	} else if (f.kind === 'import') {
 		const { solids, extra } = readStep(f.file, stepFiles[f.file]);
 		solids.forEach((x, i) =>
@@ -3375,9 +3574,7 @@ function applyFeature(bodies, f) {
 		// every body is fused with its mirror image about the origin plane or flat face
 		let o, n;
 		if (f.pl.k === 'plane') {
-			o = f.pl.o || [0, 0, 0];
-			n = f.pl.n || { XY: [0, 0, 1], XZ: [0, 1, 0], YZ: [1, 0, 0] }[f.pl.name];
-			if (!n) throw new Error('Unknown plane');
+			({ o, n } = refPlane(bodies, f.pl));
 		} else {
 			const b = bodies.find(x => x.id === f.pl.body);
 			if (!b) throw new Error('Body missing');
@@ -3398,14 +3595,13 @@ function applyFeature(bodies, f) {
 		const AX = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] },
 			xfs = [];
 		if (f.kind === 'patternl') {
-			const a1 = f.v1 || AX[f.dir] || AX.x,
-				a2 = f.v2 || AX[f.dir2] || AX.y;
+			const a1 = f.v1 || (f.on1 && builtOf(f.on1).v) || AX[f.dir] || AX.x,
+				a2 = f.v2 || (f.on2 && builtOf(f.on2).v) || AX[f.dir2] || AX.y;
 			for (let i = 0; i < f.n1; i++)
 				for (let j = 0; j < f.n2; j++)
 					if (i || j) xfs.push(x => kernel.move(x, add3(mul3(a1, i * f.s1), mul3(a2, j * f.s2))));
 		} else {
-			const o = f.o || [0, 0, 0],
-				v = f.v || AX[f.axis] || AX.z;
+			const { o, v } = f.on ? builtOf(f.on) : { o: f.o || [0, 0, 0], v: f.v || AX[f.axis] || AX.z };
 			for (let i = 1; i < f.n; i++) xfs.push(x => kernel.turn(x, (f.angle * i) / f.n, o, v));
 		}
 		if (f.feats) copyFeats(bodies, f, xfs, warn);
@@ -3522,6 +3718,7 @@ const FAIL_HINT = {
 	mirror: 'try another plane',
 	split: 'move the splitter a little, or split with something else',
 	boolean: 'move one of the bodies a little, or combine fewer at once',
+	move: 'try another distance or angle',
 	patternl: 'try fewer copies or a larger spacing',
 	patternc: 'try fewer copies',
 	hole: 'try a smaller diameter'
@@ -3952,16 +4149,23 @@ async (files, sources) => {
  * DOCUMENT DATA (this is also the .nano file format, so these names are kept short and stable)
  *   app.doc     { name, feats: [feature], roll: history marker (null = end), seq: id counter }
  *               files?: { key: STEP text } — opened STEP files, kept out of undo (they never change)
- *   feature     { id, type, name, sup?: suppressed, ... }
+ *               vars: [{ name, x: expression, kind: 'len' | 'ang' | 'num' }] — named dimensions
+ *   feature     { id, type, name, sup?: suppressed, x?: { field: { e: expression with names, kind, signed? } }, ... }
  *     import    { file: key in doc.files } — the solids of a STEP file, one body each
  *     sketch    { plane: 'XY' | 'XZ' | 'YZ' | 'FACE', basis?, face?, data: sketch data, hidden }
  *     extrude   { sketch: id, pts: [point inside each picked profile], len, len2, side: 'one'|'sym'|'two'|
  *                 'next'|'vertex'|'all'|'allb' (through all, both ways), start: 'profile'|'offset', off,
  *                 flip, op: 'new'|'join'|'cut'|'int', target }
- *     cplane    { ref: {k: 'plane', name: origin plane or cplane id} | {k: 'face', ...face signature},
- *                 basis (face refs), off } — a construction plane; sketches on it have plane: its id
+ *     cplane    { how: 'off'|'angle'|'mid'|'3pt', refs: [reference], off · angle · flip, basis: axes of a plane
+ *                 off a face, at: where it was last } — a construction plane; sketches on it have plane: its id
+ *     caxis     { how: 'line'|'2pt'|'2pl'|'square', refs: [reference], at } — a construction axis
+ *       reference {k: 'plane', name: origin plane or cplane id} | {k: 'axis', axis: 'X'|'Y'|'Z' or caxis id} |
+ *                 {k: 'face' | 'edge', ...signature} | {k: 'opoint'} (origin) | {k: 'bpt', e: edge, at: 'a'|'b'|'m'|'c'}
+ *                 (a point of a body edge) | {k: 'skpt', sk, p} | {k: 'skline', sk, ent}
+ *     move      { target: [body ids], how: 'move'|'copy'|'turn', dx, dy, dz · axis: 'X'|'Y'|'Z'|caxis id|'edge', edge:
+ *                 reference, about: 'mid'|'origin', angle, keep: turn copies, n: number of copies }
  *     mirror / patternl / patternc  { ot: 'bodies'|'feats', feats: [feature ids] (Features), target,
- *                 pl (mirror) · dir, dir2: 'x'|'y'|'z'|'edge', e1 / e2: {v} (patternl) · axis, ax: {o, v} }
+ *                 pl (mirror) · dir, dir2: 'x'|'y'|'z'|caxis id|'edge', e1 / e2: {v} (patternl) · axis, ax: {o, v} }
  *     revolve   { sketch, pts, axis: {k: 'h'|'v'|'line', ent?}, angle, side: 'one'|'sym'|'two', angle2,
  *                 flip, op, target }
  *     split     { target: [body ids], by: [{k: 'plane', name} | {k: 'face', ...face signature} | {k: 'body', body} |
@@ -3977,7 +4181,8 @@ async (files, sources) => {
  *                 aux?: helper made for a constraint ('mid' of a line / 'body' point / 'rim'), on? }
  *     entity    line {a, b} · circle {c, r} · arc {c, a, b} (counter-clockwise a → b) · ellipse
  *               {c, rx, ry, rot} · spline {a, cs: [control points], b} · pt {p}; cons: construction
- *     constraint { id, type, refs: [point / entity ids], val?: dimension value, lp?: label position, hide? }
+ *     constraint { id, type, refs: [point / entity ids], val?: dimension value, x?: its expression, if that uses
+ *                 names, lp?: label position, hide? }
  *       types (Fusion's set): coin (point, point) · onl / onc / ons (point on a line / circle, arc or
  *              ellipse / spline) · h v (a line, or two points) · par col (lines) · perp (line, line or
  *              circle / arc / ellipse) · tan (mode int/ext for round pairs; end a/b for a spline) · eq
@@ -4061,6 +4266,8 @@ function entPts(e) {
 			  ? [e.c]
 			  : [e.c, e.a, e.b];
 }
+// what a dimension measures: 'ang' or 'len'
+const dimKind = c => (c.type === 'ang' || c.type === 'angarc' ? 'ang' : 'len');
 // dimensions are constraints that carry a value
 function isDim(c) {
 	return 'val' in c;
@@ -4253,7 +4460,8 @@ function buildSystem(sk, drag) {
 		return [px(e.b) - px(e.a), py(e.b) - py(e.a)];
 	};
 	const res = [];
-	const push = (ids, f) => res.push({ f, d: deps(ids) });
+	let con = null; // the constraint whose equations are being added
+	const push = (ids, f) => res.push({ f, d: deps(ids), con });
 	// curve helpers on the solver's current values
 	const xy = id => ({ x: px(id), y: py(id) }),
 		bez = e => [e.a, ...e.cs, e.b].map(xy),
@@ -4303,6 +4511,7 @@ function buildSystem(sk, drag) {
 					hypot(px(e.a) - px(e.c), py(e.a) - py(e.c)) - hypot(px(e.b) - px(e.c), py(e.b) - py(e.c))
 			);
 	for (const c of sk.cons) {
+		con = c;
 		if (c.driven) continue; // reference dimensions follow the geometry, they never drive it
 		const [r0, r1] = c.refs,
 			e0 = E.get(r0),
@@ -5819,27 +6028,37 @@ function offsetCombo(sk, eid, d, o) {
 }
 
 // ── values / units ───────────────────────────────────────────────
-const UNIT = { mm: 1, cm: 10, m: 1000, in: 25.4, '"': 25.4, ft: 304.8, deg: 1, '°': 1, rad: 180 / Math.PI };
+const UNIT = { num: 1, mm: 1, cm: 10, m: 1000, in: 25.4, '"': 25.4, ft: 304.8, deg: 1, '°': 1, rad: 180 / Math.PI };
 const ANGLE_UNITS = new Set(['deg', '°', 'rad']);
-// evaluate a typed value such as '20*2', '1 in' or '45 deg' into mm (or degrees); NaN if invalid
-// A small parser (no eval): numbers with optional units, + - * /, brackets and unary minus.
+// evaluate a typed value such as '20*2', '1 in', '45 deg' or 'wall * 2' into mm (or degrees); NaN if invalid
+const evalExpr = (str, defUnit = 'mm', names) => parseExpr(str, defUnit, names)?.v ?? NaN;
+// A small parser (no eval): numbers with optional units, names, + - * /, brackets and unary minus.
 //   sum     = product (('+' | '-') product)*
 //   product = factor (('*' | '/') factor)*
-//   factor  = ('-' | '+') factor | '(' sum ')' | number [unit]
+//   factor  = ('-' | '+') factor | '(' sum ')' | number [unit] | name
 // Units are tracked, not just converted: each value carries its powers of length (l) and angle (a),
 // or none at all for a bare number. Bare numbers stay plain numbers through * and / ('20*2' is 40,
 // in whatever unit the field uses); added to a value with a unit they take the field's unit
-// ('10 + 5mm' in an inch field is 10 in + 5 mm). The result must be a length in a length field and
-// an angle in an angle field: '1 rad' in a length field, or an area like '1in*1in', is invalid.
-function evalExpr(str, defUnit = 'mm') {
-	if (typeof str === 'number') return str;
-	const s = String(str).trim().toLowerCase();
-	if (!s) return NaN;
-	const NUM = /^(\d*\.?\d+(?:e[+-]?\d+)?)\s*(mm|cm|m|in|"|ft|deg|°|rad)?$/;
-	const tokens = s.match(/\d*\.?\d+(?:e[+-]?\d+)?\s*(?:mm|cm|m|in|"|ft|deg|°|rad)?|[-+*/()]|\S/g);
-	const angleField = ANGLE_UNITS.has(defUnit);
+// ('10 + 5mm' in an inch field is 10 in + 5 mm). The result must be a length in a length field, an angle in an
+// angle field and a plain number in a number field (defUnit 'num'): '1 rad' in a length field, or an area like
+// '1in*1in', is invalid.
+// names(name in lower case) gives a named value ({ v, bare | l, a, name }) or null.
+// Returns null, or { v, uses: the names in it, text: the expression written so that it means the same whatever
+// the field's unit ('wall + 3' typed in a millimetre field is 'wall + 3 mm') }.
+function parseExpr(str, defUnit = 'mm', names) {
+	if (typeof str === 'number') return { v: str, uses: new Set(), text: String(str) };
+	const s = String(str).trim();
+	if (!s) return null;
+	const NUM = /^(\d*\.?\d+(?:e[+-]?\d+)?)\s*(mm|cm|m|in|"|ft|deg|°|rad)?$/i;
+	const tokens = s.match(/\d*\.?\d+(?:e[+-]?\d+)?(?:\s*(?:(?:mm|cm|m|in|ft|deg|rad)(?![a-z0-9_])|"|°))?|[a-z_][a-z0-9_]*|[-+*/()]|\S/gi);
+	const angleField = ANGLE_UNITS.has(defUnit),
+		numField = defUnit === 'num',
+		uses = new Set();
 	// a bare number read in the field's own unit
-	const inField = x => (x.bare ? { v: x.v * UNIT[defUnit], l: angleField ? 0 : 1, a: angleField ? 1 : 0 } : x);
+	const inField = x =>
+		!x.bare || numField
+			? x
+			: { v: x.v * UNIT[defUnit], l: angleField ? 0 : 1, a: angleField ? 1 : 0, s: /^[\d.]+$/.test(x.s) ? `${x.s} ${defUnit}` : `(${x.s}) * 1 ${defUnit}` };
 	let i = 0;
 	const peek = () => tokens[i];
 	const take = () => tokens[i++];
@@ -5847,34 +6066,40 @@ function evalExpr(str, defUnit = 'mm') {
 		const t = take();
 		if (t === '-') {
 			const x = factor();
-			return { ...x, v: -x.v };
+			return { ...x, v: -x.v, s: '-' + x.s };
 		}
 		if (t === '+') return factor();
 		if (t === '(') {
 			const x = sum();
 			if (take() !== ')') throw new Error('missing )');
-			return x;
+			return { ...x, s: `(${x.s})` };
 		}
 		const m = NUM.exec(t || '');
-		if (!m) throw new Error('expected a number');
-		const v = parseFloat(m[1]);
-		if (!m[2]) return { v, bare: true };
-		return ANGLE_UNITS.has(m[2]) ? { v: v * UNIT[m[2]], l: 0, a: 1 } : { v: v * UNIT[m[2]], l: 1, a: 0 };
+		if (!m) {
+			const x = /^[a-z_]/i.test(t || '') && names?.(t.toLowerCase());
+			if (!x) throw new Error('expected a number');
+			uses.add(t.toLowerCase());
+			return { ...x, s: x.name };
+		}
+		const v = parseFloat(m[1]),
+			u = m[2]?.toLowerCase();
+		if (!u) return { v, bare: true, s: t };
+		return { v: v * UNIT[u], l: ANGLE_UNITS.has(u) ? 0 : 1, a: ANGLE_UNITS.has(u) ? 1 : 0, s: t };
 	};
 	const product = () => {
 		let x = factor();
 		while (peek() === '*' || peek() === '/') {
-			const mul = take() === '*',
+			const op = take(),
+				mul = op === '*',
 				y = factor(),
-				v = mul ? x.v * y.v : x.v / y.v;
-			if (x.bare && y.bare) x = { v, bare: true };
+				v = mul ? x.v * y.v : x.v / y.v,
+				s = `${x.s} ${op} ${y.s}`;
+			if (x.bare && y.bare) x = { v, bare: true, s };
 			else {
 				const k = mul ? 1 : -1,
-					xl = x.bare ? 0 : x.l,
-					xa = x.bare ? 0 : x.a,
-					yl = y.bare ? 0 : y.l,
-					ya = y.bare ? 0 : y.a;
-				x = { v, l: xl + k * yl, a: xa + k * ya };
+					l = (x.bare ? 0 : x.l) + k * (y.bare ? 0 : y.l),
+					a = (x.bare ? 0 : x.a) + k * (y.bare ? 0 : y.a);
+				x = l || a ? { v, l, a, s } : { v, bare: true, s }; // a length by a length is a plain number
 			}
 		}
 		return x;
@@ -5882,25 +6107,25 @@ function evalExpr(str, defUnit = 'mm') {
 	const sum = () => {
 		let x = product();
 		while (peek() === '+' || peek() === '-') {
-			const add = take() === '+';
+			const op = take(),
+				add = op === '+';
 			let y = product();
-			if (x.bare && y.bare) x = { v: add ? x.v + y.v : x.v - y.v, bare: true };
-			else {
+			if (!(x.bare && y.bare)) {
 				x = inField(x);
 				y = inField(y);
-				if (x.l !== y.l || x.a !== y.a) throw new Error('mixed units');
-				x = { v: add ? x.v + y.v : x.v - y.v, l: x.l, a: x.a };
+				if (x.bare !== y.bare || x.l !== y.l || x.a !== y.a) throw new Error('mixed units');
 			}
+			x = { ...x, v: add ? x.v + y.v : x.v - y.v, s: `${x.s} ${op} ${y.s}` };
 		}
 		return x;
 	};
 	try {
 		const x = inField(sum());
-		if (i !== tokens.length) return NaN; // anything left over is an error
-		const ok = angleField ? x.l === 0 && x.a === 1 : x.l === 1 && x.a === 0;
-		return ok && Number.isFinite(x.v) ? x.v : NaN;
+		if (i !== tokens.length) return null; // anything left over is an error
+		const ok = numField ? x.bare : angleField ? x.l === 0 && x.a === 1 : x.l === 1 && x.a === 0;
+		return ok && Number.isFinite(x.v) ? { v: x.v, uses, text: x.s } : null;
 	} catch {
-		return NaN;
+		return null;
 	}
 }
 // mm value shown in the given units, trimmed of trailing zeros
@@ -6237,24 +6462,24 @@ const PLANE_AXES = {
 // basis (origin, x, y, normal) of an origin plane by name, or of a construction plane by its id
 const plBasis = name => {
 	const cp = !PLANE_AXES[name] && featOrPre(name);
-	if (cp?.type === 'cplane') return cplaneBasis(cp);
+	if (cp?.type === 'cplane') return cplaneBasis(cp) || { ...plBasis('XY'), name: cp.name };
 	const p = PLANE_AXES[name] || PLANE_AXES.XY;
 	return { name, x: vec3(...p.x), y: vec3(...p.y), n: vec3(...p.n), o: vec3() };
 };
-// a construction plane (Fusion's Offset Plane): its reference plane, or the plane of a flat face
-// (followed by the kernel like a face sketch), moved off along the normal
-function cplaneBasis(f, seen = new Set()) {
-	let B;
-	if (f.ref?.k === 'plane' && !seen.has(f.id)) {
-		seen.add(f.id);
-		const r = !PLANE_AXES[f.ref.name] && featOrPre(f.ref.name);
-		B = r?.type === 'cplane' ? cplaneBasis(r, seen) : plBasis(f.ref.name);
-	} else {
-		const b = app.built.planes.get(f.id) || f.basis;
-		B = b ? { o: vec3(...b.o), x: vec3(...b.x), y: vec3(...b.y), n: vec3(...b.n) } : plBasis('XY');
-	}
-	return { ...B, name: f.name, o: B.o.clone().addScaledVector(B.n, +f.off || 0) };
+// a construction plane where the kernel last put it, or (f.at) where it was when the file was saved; null if it has not
+// been built yet
+function cplaneBasis(f) {
+	const b = app.built.planes.get(f.id) || f.at;
+	return b ? { name: f.name, o: vec3(...b.o), x: vec3(...b.x), y: vec3(...b.y), n: vec3(...b.n) } : null;
 }
+// a line through o along v: an origin axis ('X', 'Y', 'Z') or a construction axis (its id); null if not known
+const WORLD_AXES = { X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] };
+function axisLine(name) {
+	if (WORLD_AXES[name]) return { o: vec3(), v: vec3(...WORLD_AXES[name]) };
+	const b = app.built.planes.get(name) || featOrPre(name)?.at;
+	return b?.v ? { o: vec3(...b.o), v: vec3(...b.v) } : null;
+}
+const axisName = name => (WORLD_AXES[name] ? name + ' axis' : featOrPre(name)?.name || '?');
 // basis of a sketch feature: origin plane, or face plane (resolved by the kernel when available)
 const skBasis = f => {
 	if (!f.basis) return plBasis(f.plane);
@@ -6368,7 +6593,221 @@ const fmtIn = mm => formatLength(mm, unitName());
 // angle in degrees → text
 const fmtAngle = d => (+d.toFixed(2)).toString();
 // typed value → mm (or degrees for angles); NaN if invalid
-const parseValue = (s, angle) => evalExpr(s, angle ? 'deg' : unitName());
+const parseTyped = (s, kind = 'len') => parseExpr(s, { len: unitName(), ang: 'deg', num: 'num' }[kind], namedValue);
+const parseValue = (s, kind) => parseTyped(s, kind)?.v ?? NaN;
+
+// ── named dimensions ─────────────────────────────────────────────
+// app.doc.vars: [{ name, x: expression, kind: 'len' | 'ang' | 'num' }]. A number field or sketch dimension whose
+// expression uses names keeps it beside its value (feature.x[field] = { e, kind, signed? }, constraint.x = text),
+// always written with its units (see parseExpr). When a name changes, everything that uses it is worked out again.
+const UNIT_OF = { len: 'mm', ang: 'deg', num: 'num' };
+const findVar = name => (app.doc.vars || []).find(v => v.name.toLowerCase() === name.toLowerCase());
+// a named value for parseExpr; null if there is none, or it goes round in a circle
+const namesOpen = new Set();
+function namedValue(name) {
+	const d = findVar(name);
+	if (!d) return name === 'pi' ? { v: Math.PI, bare: true, name: 'pi' } : null;
+	if (namesOpen.has(d)) return null;
+	namesOpen.add(d);
+	try {
+		const v = evalExpr(d.x, UNIT_OF[d.kind], namedValue);
+		return Number.isNaN(v) ? null : { v, name: d.name, ...(d.kind === 'num' ? { bare: true } : { l: +(d.kind === 'len'), a: +(d.kind === 'ang') }) };
+	} finally {
+		namesOpen.delete(d);
+	}
+}
+const evalStored = (e, kind) => evalExpr(e, UNIT_OF[kind], namedValue);
+const usesNames = p => [...p.uses].some(n => findVar(n));
+// why a name cannot be used, or null; not: the one being renamed
+function nameProblem(name, not) {
+	if (!/^[a-z_]\w*$/i.test(name)) return 'A name is made of letters, digits and _, and does not start with a digit';
+	if (UNIT[name.toLowerCase()] || name.toLowerCase() === 'pi') return `“${name}” already means something else`;
+	const d = findVar(name);
+	return d && d !== not ? `There is already a “${d.name}”` : null;
+}
+// what the user typed in a field: { v, text: the expression to keep, or null for a plain value }, or null if invalid.
+// 'wall = 3' names the value on the way
+function readTyped(str, kind) {
+	const m = /^\s*([a-z_]\w*)\s*=([^=]+)$/i.exec(str);
+	if (m) {
+		const old = findVar(m[1]);
+		if (old && old.kind !== kind) return hint(`“${old.name}” is not ${{ len: 'a length', ang: 'an angle', num: 'a plain number' }[kind]}`), null;
+		if (!setVar(old || null, m[1], m[2], kind)) return null;
+		str = m[1];
+	}
+	const p = parseTyped(str, kind);
+	if (!p) {
+		const lost = (String(str).match(/[a-z_]\w*/gi) || []).find(n => !UNIT[n.toLowerCase()] && !namedValue(n.toLowerCase()));
+		hint(lost ? `There is no “${lost}” yet: type ${lost} = value to make it` : 'Invalid value');
+		return null;
+	}
+	return { v: p.v, text: usesNames(p) ? p.text : null };
+}
+const sameValue = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+// forget expressions whose value has been set some other way since (dragged, measured)
+function dropStaleDims(d) {
+	for (const c of d.cons) if (c.x && (c.driven || !sameValue(evalStored(c.x, dimKind(c)), c.val))) delete c.x;
+}
+function dropStaleFields(f) {
+	for (const [k, x] of Object.entries(f.x || {})) if (!sameValue(evalStored(x.e, x.kind), +f[k])) delete f.x[k];
+	if (f.x && !Object.keys(f.x).length) delete f.x;
+}
+// put new values into sketch data; what is wrong, or null. If they can't be reached in one go they are approached in steps
+function refreshDims(d, rename) {
+	if (rename) d.cons.forEach(c => c.x && (c.x = rename(c.x)));
+	const mine = d.cons.filter(c => c.x).map(c => ({ c, from: c.val, to: evalStored(c.x, dimKind(c)) }));
+	if (mine.some(m => !(m.to > 0))) return 'needs a value greater than 0';
+	if (mine.every(m => sameValue(m.from, m.to))) return null;
+	const before = clone({ pts: d.pts, ents: d.ents });
+	for (const steps of [1, 12]) {
+		let ok = true;
+		for (let i = 1; ok && i <= steps; i++) {
+			for (const { c, from, to } of mine) {
+				const { x } = c;
+				if (!applyDimValue(c, i === steps ? to : from + ((to - from) * i) / steps)) return 'needs another value';
+				c.x = x;
+			}
+			ok = solveSketch(d).ok;
+		}
+		if (ok) return null;
+		if (steps > 1) break;
+		// back to the start for the slower way
+		d.pts.forEach((p, i) => Object.assign(p, before.pts[i]));
+		d.ents.forEach((e, i) => Object.assign(e, before.ents[i]));
+	}
+	return 'cannot be solved';
+}
+// change the names (fn edits app.doc.vars) and work out everything that uses them; all or nothing. rename: rewrites the
+// expressions that use a renamed one. True if it was done
+function changeVars(fn, msg, rename = null) {
+	const was = app.doc.vars || [],
+		undo = snapshot(),
+		s = app.sk;
+	const fail = why => {
+		app.doc.vars = was;
+		hint(why);
+		return false;
+	};
+	app.doc.vars = clone(was);
+	fn(app.doc.vars);
+	for (const v of app.doc.vars) if (!Number.isFinite(evalStored(v.x, v.kind))) return fail(`“${v.name}” cannot be worked out: ${v.x}`);
+	const news = [];
+	for (const f of [...app.doc.feats, ...(app.edit ? [app.edit.f] : [])]) {
+		if (!f.x && !(f.type === 'sketch' && f.data.cons.some(c => c.x))) continue;
+		const g = clone(f);
+		for (const [k, x] of Object.entries(g.x || {})) {
+			if (rename) x.e = rename(x.e);
+			const v = evalStored(x.e, x.kind);
+			if (!Number.isFinite(v) || (v <= 0 && !x.signed)) return fail(`Not changed: ${f.name} needs a value greater than 0`);
+			g[k] = v;
+		}
+		const why = g.type === 'sketch' && refreshDims(g.data, rename);
+		if (why && f.id !== s?.f.id) return fail(`Not changed: ${f.name} ${why}`); // (the open sketch counts as it is now)
+		news.push([f, g]);
+	}
+	const data = s && clone(s.data),
+		why = s && refreshDims(data, rename);
+	if (why) return fail(`Not changed: ${s.f.name} ${why}`);
+	pushCapped(app.undo, undo);
+	app.redo = [];
+	app.dirty = true;
+	app.edits++;
+	// (features keep their identity: tools and lists hold on to them)
+	news.forEach(([f, g]) => Object.assign(f, g));
+	if (s) {
+		s.data = data;
+		skSolve();
+	}
+	docChanged();
+	renderPanel();
+	if (msg) hint(msg);
+	return true;
+}
+// make a name (old: null) or change one: its uses are renamed with it. True if it was done
+function setVar(old, name, typed, kind) {
+	const bad = nameProblem(name, old);
+	if (bad) return hint(bad), false;
+	const p = parseTyped(typed, kind);
+	if (!p) return hint(`Invalid value for “${name}”`), false;
+	if (old && p.uses.has(old.name.toLowerCase())) return hint(`“${name}” cannot use itself`), false;
+	const i = old ? app.doc.vars.indexOf(old) : -1,
+		rename = old && old.name !== name && (t => t.replace(new RegExp(`(?<![\\w.])${old.name}(?!\\w)`, 'gi'), name));
+	return changeVars(vars => {
+		if (rename) vars.forEach(v => (v.x = rename(v.x)));
+		const v = { name, x: rename ? rename(p.text) : p.text, kind };
+		i < 0 ? vars.push(v) : (vars[i] = v);
+	}, `${name} = ${valueText(p.v, kind)}`, rename || null);
+}
+// names of the features (and other names) that use a name
+function usersOf(v) {
+	const uses = e => new RegExp(`(?<![\\w.])${v.name}(?!\\w)`, 'i').test(e),
+		out = new Set(app.doc.vars.filter(w => w !== v && uses(w.x)).map(w => w.name));
+	for (const f of [...app.doc.feats, ...(app.edit ? [app.edit.f] : [])]) {
+		const d = f.type === 'sketch' && (f.id === app.sk?.f.id ? app.sk.data : f.data);
+		if (Object.values(f.x || {}).some(x => uses(x.e)) || (d && d.cons.some(c => c.x && uses(c.x)))) out.add(f.name);
+	}
+	if (app.sk?.data.cons.some(c => c.x && uses(c.x))) out.add(app.sk.f.name);
+	return [...out];
+}
+const valueText = (v, kind) => (kind === 'len' ? `${fmtLen(v)} ${unitName()}` : kind === 'ang' ? fmtAngle(v) + '°' : String(+v.toFixed(6)));
+// the window that lists them
+function openVars() {
+	drawVars();
+	$('vars-modal').hidden = false;
+	const el = $('vars-list').querySelector('tr:last-child input');
+	el?.focus();
+}
+function drawVars() {
+	const KINDS = [['len', 'Length'], ['ang', 'Angle'], ['num', 'Number']],
+		kindSel = cur => `<select data-k="kind">${KINDS.map(([k, t]) => `<option value="${k}"${k === cur ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
+	const row = (v, i) => {
+		const users = usersOf(v);
+		return (
+			`<tr data-i="${i}"><td><input data-k="name" value="${escapeHtml(v.name)}"></td><td><input data-k="x" value="${escapeHtml(v.x)}"></td>` +
+			`<td>= ${escapeHtml(valueText(evalStored(v.x, v.kind), v.kind))}</td><td title="${escapeHtml(users.join(', '))}">${users.length ? `used ${users.length}×` : 'not used'}</td>` +
+			`<td><button data-del title="Delete">×</button></td></tr>`
+		);
+	};
+	$('vars-list').innerHTML =
+		(app.doc.vars || []).map(row).join('') +
+		`<tr data-i="-1"><td><input data-k="name" placeholder="new name"></td><td><input data-k="x" placeholder="value"></td><td colspan="2">${kindSel('len')}</td><td><button data-add title="Add">+</button></td></tr>`;
+}
+$('vars-list').addEventListener('click', e => {
+	const tr = e.target.closest('tr'),
+		v = app.doc.vars?.[+tr?.dataset.i];
+	if (e.target.closest('[data-add]')) return commitVar(tr);
+	if (!e.target.closest('[data-del]') || !v) return;
+	const users = usersOf(v);
+	if (users.length) return varsNote(`${v.name} is used by ${users.join(', ')}: change those first`);
+	changeVars(vars => vars.splice(+tr.dataset.i, 1), `${v.name} deleted`);
+	drawVars();
+});
+// apply a row: a change in an existing one at once, the new one with + or Enter
+function commitVar(tr) {
+	const get = k => tr.querySelector(`[data-k="${k}"]`)?.value.trim(),
+		v = app.doc.vars?.[+tr.dataset.i] || null;
+	if (!v && (!get('name') || !get('x'))) return varsNote('Give it a name and a value');
+	if (v && v.name === get('name') && v.x === (parseTyped(get('x'), v.kind)?.text ?? '')) return true; // (as it was)
+	const ok = setVar(v, get('name'), get('x'), v ? v.kind : get('kind'));
+	varsNote(ok ? '' : $('status-hint').textContent);
+	if (ok) drawVars();
+	return ok;
+}
+const varsNote = t => ($('vars-note').textContent = t);
+$('vars-list').addEventListener('change', e => {
+	const tr = e.target.closest('tr');
+	if (tr && +tr.dataset.i >= 0) commitVar(tr);
+});
+$('vars-list').addEventListener('keydown', e => {
+	e.stopPropagation();
+	if (e.key === 'Escape') {
+		document.activeElement.blur(); // the keyboard goes back to the model
+		$('vars-modal').hidden = true;
+	}
+	if (e.key !== 'Enter') return;
+	const tr = e.target.closest('tr');
+	if (commitVar(tr) && +tr.dataset.i < 0) $('vars-list').querySelector('tr:last-child input').focus();
+});
 // a bare number typed on the canvas, in the display units → mm
 const typedLen = n => n * UNIT[unitName()];
 // status-bar message
@@ -6734,7 +7173,8 @@ const planeMeshes = {};
 // construction planes in the view: amber squares kept in step with the history, picked like the
 // origin planes (their key is the feature id)
 function syncCPlanes() {
-	const live = new Map(buildList().filter(f => f.type === 'cplane' && !f.sup).map(f => [f.id, f]));
+	const made = buildList().filter(f => !f.sup),
+		live = new Map(made.filter(f => f.type === 'cplane' && cplaneBasis(f)).map(f => [f.id, f]));
 	for (const k of Object.keys(planeMeshes))
 		if (!PLANE_AXES[k] && !live.has(k)) {
 			disposeObj(planeMeshes[k]);
@@ -6764,24 +7204,33 @@ function syncCPlanes() {
 		m.matrix.makeBasis(B.x, B.y, B.n).setPosition(B.o);
 		m.updateMatrixWorld(true);
 	}
+	// construction axes: amber lines, among the origin's marks
+	const axes = new Set(made.filter(f => f.type === 'caxis' && axisLine(f.id)).map(f => f.id));
+	for (const k of Object.keys(originMarks))
+		if (!ORIGIN.includes(k) && !axes.has(k)) {
+			disposeObj(originMarks[k]);
+			delete originMarks[k];
+		}
+	for (const id of axes) {
+		const { o, v } = axisLine(id);
+		if (!originMarks[id]) addAxisMark(id, 0xd8a040);
+		originMarks[id].geometry.setFromPoints([o.clone().addScaledVector(v, -40), o.clone().addScaledVector(v, 40)]);
+		originMarks[id].geometry.computeBoundingSphere();
+	}
 	updateOriginVisible();
 }
 // origin point and axes (the planes are above): each can be hidden and selected from the model tree
 const originMarks = {};
+function addAxisMark(k, color) {
+	const l = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color }));
+	l.userData.base = color;
+	originMarks[k] = l;
+	scene.add(l);
+	return l;
+}
 (() => {
-	for (const [k, d, c] of [
-		['X', vec3(30, 0, 0), COLORS.axes.X],
-		['Y', vec3(0, 30, 0), COLORS.axes.Y],
-		['Z', vec3(0, 0, 30), COLORS.axes.Z]
-	]) {
-		const l = new THREE.Line(
-			new THREE.BufferGeometry().setFromPoints([vec3(), d]),
-			new THREE.LineBasicMaterial({ color: c })
-		);
-		l.userData.base = c;
-		originMarks[k] = l;
-		scene.add(l);
-	}
+	for (const k of ['X', 'Y', 'Z'])
+		addAxisMark(k, COLORS.axes[k]).geometry.setFromPoints([vec3(), vec3(...WORLD_AXES[k]).multiplyScalar(30)]);
 	const o = new THREE.Points(
 		new THREE.BufferGeometry().setFromPoints([vec3()]),
 		new THREE.PointsMaterial({
@@ -7224,6 +7673,8 @@ const FEAT_ICONS = {
 	patternc: 'patternC',
 	hole: 'hole',
 	cplane: 'cplane',
+	caxis: 'caxis',
+	move: 'move',
 	import: 'import'
 };
 // feature lookups: by id, and its index in the history
@@ -7235,7 +7686,7 @@ const rollEnd = () =>
 	app.doc.roll == null ? app.doc.feats.length : Math.min(app.doc.roll, app.doc.feats.length);
 // document state as text, for undo
 function snapshot() {
-	return JSON.stringify({ feats: app.doc.feats, roll: app.doc.roll, seq: app.doc.seq, name: app.doc.name });
+	return JSON.stringify({ feats: app.doc.feats, vars: app.doc.vars || [], roll: app.doc.roll, seq: app.doc.seq, name: app.doc.name });
 }
 // figures for the resource monitor: frames drawn, the last frame's time (ms, on the processor), what it drew
 // (triangles, lines, draw calls), the last rebuild's time, the kernel's memory, the last sketch solve's time
@@ -7316,7 +7767,9 @@ const nextName = type => {
 		patternl: 'LinPattern',
 		patternc: 'CircPattern',
 		hole: 'Hole',
-		cplane: 'Plane'
+		cplane: 'Plane',
+		caxis: 'Axis',
+		move: 'Move'
 	}[type];
 	let n = 1;
 	while (app.doc.feats.some(f => f.name === base + n)) n++;
@@ -7442,6 +7895,68 @@ function planeOk(skf, list) {
 	if (!list.some((x, i) => x.id === skf.plane && x.type === 'cplane' && !x.sup && (at < 0 || i < at)))
 		throw new Error(`${skf.name}: its construction plane is missing`);
 }
+// an origin or construction plane as the kernel takes it; missing: what to say if the construction plane is gone
+function planeSpec(name, list, missing = 'A construction plane it uses is missing') {
+	if (PLANE_AXES[name]) return { k: 'plane', basis: basisArr(plBasis(name)) };
+	if (!list.some(x => x.id === name && x.type === 'cplane' && !x.sup)) throw new Error(missing);
+	return { k: 'plane', on: name };
+}
+// the same for an axis
+function axisSpec(name, list) {
+	if (WORLD_AXES[name]) return { k: 'axis', o: [0, 0, 0], v: WORLD_AXES[name] };
+	if (!list.some(x => x.id === name && x.type === 'caxis' && !x.sup)) throw new Error('A construction axis it uses is missing');
+	return { k: 'axis', on: name };
+}
+// what a sketch on its own plane gives with its geometry: the plane as last seen, unless the kernel works it out itself
+const sketchPlaneSpec = skf => ({ pl: skf.id, basis: skf.basis || PLANE_AXES[skf.plane] ? basisArr(skBasis(skf)) : null });
+// a picked reference of a construction feature (see refOf) for the kernel
+function refSpec(x, list) {
+	if (x.k === 'plane') return planeSpec(x.name, list);
+	if (x.k === 'axis') return axisSpec(x.axis, list);
+	if (x.k === 'opoint') return { p: [0, 0, 0] };
+	if (x.k === 'bpt') return { e: x.e, k: x.at };
+	if (x.k === 'skpt' || x.k === 'skline') {
+		const skf = list.find(y => y.id === x.sk && y.type === 'sketch');
+		if (!skf) throw new Error('A sketch it uses is missing');
+		planeOk(skf, list);
+		const { P, E } = sketchIndex(skf.data),
+			at = id => {
+				const p = P.get(id);
+				if (!p) throw new Error('A sketch point it uses is missing');
+				return [p.x, p.y];
+			};
+		if (x.k === 'skpt') return { ...sketchPlaneSpec(skf), q: at(x.p) };
+		const e = E.get(x.ent);
+		if (e?.type !== 'line') throw new Error('A sketch line it uses is missing');
+		return { ...sketchPlaneSpec(skf), a: at(e.a), b: at(e.b) };
+	}
+	return x; // a face or an edge of a body
+}
+function constructSpec(f, list) {
+	const slots = CONSTRUCT[f.type][f.how].slots;
+	if (slots.some((_, i) => !f.refs[i])) throw new Error('Pick what to make it from');
+	return {
+		kind: 'construct',
+		id: f.id,
+		how: f.how,
+		refs: slots.map((_, i) => refSpec(f.refs[i], list)),
+		...(f.how === 'off' ? { off: +f.off || 0, ...(f.basis ? { basis: f.basis } : {}) } : {}),
+		...(f.how === 'angle' ? { angle: +f.angle || 0 } : {}),
+		...(f.how === 'mid' ? { flip: !!f.flip } : {}),
+		...(f.at ? { at: f.at } : {})
+	};
+}
+function moveSpec(f, list) {
+	if (!f.target.length) throw new Error('Pick the bodies');
+	const n = Math.round(+f.n),
+		copies = f.how === 'copy' || (f.how === 'turn' && f.keep) ? n : 0;
+	if (copies !== 0 && !(n >= 1 && n <= 500)) throw new Error('Set 1 to 500 copies');
+	const base = { kind: 'move', id: f.id, target: f.target, copies };
+	if (f.how !== 'turn') return { ...base, how: 'move', d: [+f.dx || 0, +f.dy || 0, +f.dz || 0] };
+	if (f.axis === 'edge' && !f.edge) throw new Error('Pick an edge or a round face for the axis');
+	const axis = f.axis === 'edge' ? refSpec(f.edge, list) : WORLD_AXES[f.axis] && f.about !== 'origin' ? { mid: WORLD_AXES[f.axis] } : axisSpec(f.axis, list);
+	return { ...base, how: 'turn', angle: +f.angle || 0, axis };
+}
 // a revolve's spec: sketch profiles and / or flat faces, and the axis (see the kernel's featureSolid)
 function revolveSpec(f, list) {
 	const faces = f.faces || [];
@@ -7457,21 +7972,23 @@ function revolveSpec(f, list) {
 			rs = f.pts.map(p => regionAt(regs, p));
 		if (rs.some(r => !r)) throw new Error('Profile lost - re-select');
 		regions = rs.map(r => ({ outer: segCV(r.outer), holes: r.holes.map(segCV) }));
-		pl = skf.id;
-		basis = basisArr(skBasis(skf));
+		({ pl, basis } = sketchPlaneSpec(skf));
 	} else if (!faces.length) throw new Error('No profiles selected');
 	// the axis: an origin axis; a line of a sketch; or the profile sketch's own X / Y axis. Sketch axes go as two
 	// points in their sketch, placed by the kernel on its plane as it is in this build (a face sketch moves)
 	const ax = f.axis;
 	let axis;
-	if (ax.k === 'world') axis = { o: [0, 0, 0], d: { X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] }[ax.axis] };
+	if (ax.k === 'world') {
+		const { o, v, on } = axisSpec(ax.axis, list);
+		axis = on ? { on } : { o, d: v };
+	}
 	else if (ax.k === 'line') {
 		const lk = list.find(x => x.id === (ax.sk || f.sketch) && x.type === 'sketch'),
 			e = lk?.data.ents.find(x => x.id === ax.ent);
 		if (!e) throw new Error('Pick the axis: a line in a sketch, or an origin axis');
 		planeOk(lk, list);
 		const { P } = sketchIndex(lk.data);
-		axis = { pl: lk.id, basis: basisArr(skBasis(lk)), a: [P.get(e.a).x, P.get(e.a).y], b: [P.get(e.b).x, P.get(e.b).y] };
+		axis = { ...sketchPlaneSpec(lk), a: [P.get(e.a).x, P.get(e.a).y], b: [P.get(e.b).x, P.get(e.b).y] };
 	} else if (skf) axis = { pl, basis, a: [0, 0], b: ax.k === 'h' ? [1, 0] : [0, 1] };
 	else throw new Error('Pick the axis: a line in a sketch, or an origin axis');
 	// one side, symmetric (half each way) or two sides (angle one way, angle 2 the other) — as Extrude
@@ -7482,9 +7999,13 @@ function revolveSpec(f, list) {
 	if (!(a1 > 0 && ang <= 360 && a2 >= 0)) throw new Error('Invalid angle (the total is at most 360°)');
 	return { kind: 'revolve', id: f.id, regions, pl, basis, faces, axis, angle: ang, start, flip: !!f.flip, op: f.op, target: f.target };
 }
+// a pattern direction that is an origin axis ('x', 'y', 'z'; also none, or 'edge'), not a construction axis (its id)
+const isWorldDir = d => !d || ['x', 'y', 'z', 'edge'].includes(d);
 function resolveSpec(f, list) {
 	const plain = p => [p.x, p.y, p.z];
 	if (f.type === 'revolve') return revolveSpec(f, list);
+	if (f.type === 'cplane' || f.type === 'caxis') return constructSpec(f, list);
+	if (f.type === 'move') return moveSpec(f, list);
 	if (f.type === 'extrude' || f.type === 'sweep') {
 		// an extrude may take flat faces of bodies instead of (or as well as) sketch profiles
 		const faces = (f.type === 'extrude' && f.faces) || [];
@@ -7499,8 +8020,7 @@ function resolveSpec(f, list) {
 			const rs = f.pts.map(p => regionAt(regs, p));
 			if (rs.some(r => !r)) throw new Error('Profile lost - re-select');
 			regions = rs.map(r => ({ outer: segCV(r.outer), holes: r.holes.map(segCV) }));
-			pl = skf.id;
-			basis = basisArr(skBasis(skf));
+			({ pl, basis } = sketchPlaneSpec(skf));
 		} else if (!faces.length) throw new Error('No profiles selected');
 		if (f.type === 'sweep') {
 			if (!f.path) throw new Error('Pick a path curve of a sketch');
@@ -7555,20 +8075,13 @@ function resolveSpec(f, list) {
 			planeOk(skf, list);
 			const r = regionAt(regionsOf(skf), x.p);
 			if (!r) throw new Error('Section lost - re-select');
-			return { basis: basisArr(skBasis(skf)), outer: segCV(r.outer) };
+			return { ...sketchPlaneSpec(skf), outer: segCV(r.outer) };
 		});
 		return { kind: 'loft', id: f.id, sections, ruled: !!f.ruled, op: f.op, target: f.target };
 	}
 	if (f.type === 'mirror') {
 		if (!f.pl) throw new Error('Pick an origin plane or a flat face');
-		// an origin or construction plane goes as its point and normal
-		let pl = f.pl;
-		if (pl.k === 'plane') {
-			if (!PLANE_AXES[pl.name] && !list.some(x => x.id === pl.name && x.type === 'cplane' && !x.sup))
-				throw new Error('Mirror plane missing');
-			const B = plBasis(pl.name);
-			pl = { ...pl, o: toArray3(B.o), n: toArray3(B.n) };
-		}
+		const pl = f.pl.k === 'plane' ? planeSpec(f.pl.name, list, 'Mirror plane missing') : f.pl;
 		return { kind: 'mirror', id: f.id, pl, target: f.target, ...mirrorFeats(f, list) };
 	}
 	if (f.type === 'boolean') {
@@ -7590,9 +8103,7 @@ function resolveSpec(f, list) {
 				return { k: 'curve', segs: curveSegs(x, skf, list), n: toArray3(skBasis(skf).n) };
 			}
 			if (x.k !== 'plane') return x;
-			if (!PLANE_AXES[x.name] && !list.some(y => y.id === x.name && y.type === 'cplane' && !y.sup)) throw new Error('The plane to split with is missing');
-			const B = plBasis(x.name);
-			return { k: 'plane', o: toArray3(B.o), n: toArray3(B.n) };
+			return planeSpec(x.name, list, 'The plane to split with is missing');
 		});
 		return { kind: 'split', id: f.id, target: f.target, by, keep: f.keep || 'both' };
 	}
@@ -7608,8 +8119,8 @@ function resolveSpec(f, list) {
 			id: f.id,
 			dir: f.dir || 'x',
 			dir2: f.dir2 || 'y',
-			...(f.dir === 'edge' ? { v1: f.e1.v } : {}),
-			...(f.dir2 === 'edge' && f.e2 ? { v2: f.e2.v } : {}),
+			...(f.dir === 'edge' ? { v1: f.e1.v } : isWorldDir(f.dir) ? {} : { on1: axisSpec(f.dir, list).on }),
+			...(f.dir2 === 'edge' && f.e2 ? { v2: f.e2.v } : n2 < 2 || isWorldDir(f.dir2) ? {} : { on2: axisSpec(f.dir2, list).on }),
 			n1,
 			n2,
 			s1: +f.s1,
@@ -7628,7 +8139,7 @@ function resolveSpec(f, list) {
 			kind: 'patternc',
 			id: f.id,
 			axis: f.axis || 'z',
-			...(f.axis === 'edge' ? { o: f.ax.o, v: f.ax.v } : {}),
+			...(f.axis === 'edge' ? { o: f.ax.o, v: f.ax.v } : isWorldDir(f.axis) ? {} : { on: axisSpec(f.axis, list).on }),
 			n,
 			angle: ang,
 			target: f.target,
@@ -7648,7 +8159,7 @@ function resolveSpec(f, list) {
 			planeOk(skf, list);
 			const q = sketchIndex(skf.data).P.get(x.p);
 			if (!q) throw new Error('Hole point lost - re-pick');
-			return { pl: skf.id, basis: basisArr(skBasis(skf)), q: [q.x, q.y] };
+			return { ...sketchPlaneSpec(skf), q: [q.x, q.y] };
 		});
 		return {
 			kind: 'hole',
@@ -7771,24 +8282,22 @@ function makeSpecs() {
 	// features whose editing needs the bodies as they were before them: picking references,
 	// or an extrude measuring "up to next" / "through all" (which must not measure itself)
 	const wantsPick = f =>
-		['fillet', 'chamfer', 'shell', 'mirror', 'hole', 'split', 'boolean'].includes(f.type) ||
+		['fillet', 'chamfer', 'shell', 'mirror', 'hole', 'split', 'boolean', 'move'].includes(f.type) ||
 		(f.type === 'extrude' && (['next', 'all', 'allb', 'vertex'].includes(f.side) || f.faces?.length > 0));
 	for (const f of list) {
 		if (f.sup) continue;
-		// a construction plane on a face follows the face, like a face sketch
-		if (f.type === 'cplane') {
-			if (f.ref?.k === 'face' && f.basis) feats.push({ kind: 'plane', id: f.id, basis: f.basis, face: f.ref });
-			continue;
-		}
 		if (f.type === 'sketch') {
 			// face sketches find their face again; sketches with body references find those edges again
-			const refs = sketchBodyRefs(f.data);
-			if (f.basis || refs.length)
+			// and one on a construction plane goes where that plane is
+			const refs = sketchBodyRefs(f.data),
+				on = !f.basis && !PLANE_AXES[f.plane] && list.some(x => x.id === f.plane && x.type === 'cplane' && !x.sup) ? f.plane : null;
+			if (f.basis || refs.length || on)
 				feats.push({
 					kind: 'plane',
 					id: f.id,
 					basis: f.basis || null,
 					face: f.face || null,
+					...(on ? { on } : {}),
 					...(refs.length ? { refs } : {})
 				});
 			continue;
@@ -8348,7 +8857,11 @@ function applyBuild(K, m) {
 			pch = true;
 		}
 	});
-	if (pch && active) renderSketches();
+	if (pch && active) {
+		renderSketches();
+		// curves of a sketch go to the kernel as points in space: if their plane has moved they are sent again
+		if (!app.sk && buildList().some(f => f.type === 'sweep' || (f.type === 'split' && f.by.some(x => x.k === 'curve')))) requestBuild();
+	}
 	built.refs = m.refs || {};
 	if (active) {
 		followBodyRefs(m.refs);
@@ -8623,6 +9136,21 @@ function pickModel(o = {}) {
 		cand.sort((a, b) => a.d - b.d);
 		for (const c of cand) if (!occluded(c.p)) return c.it;
 	}
+	if (o.axes) {
+		let ax = null,
+			ad = 6;
+		for (const [k, l] of Object.entries(originMarks)) {
+			if (k === 'O' || !l.visible) continue;
+			const q = l.geometry.attributes.position,
+				[a, b] = [0, 1].map(i => vec3().fromBufferAttribute(q, i)),
+				d = segDist2D(m, toScr(a), toScr(b)).d;
+			if (d < ad && !occluded(segPt(a, b))) {
+				ad = d;
+				ax = { k: 'axis', axis: k };
+			}
+		}
+		if (ax) return ax;
+	}
 	let best = null,
 		bestD = Infinity;
 	if (surf && (f.face || f.body)) {
@@ -8744,7 +9272,7 @@ function snap3(pick) {
 function showSnap3(sn) {
 	if (snap3Mark) disposeObj(snap3Mark);
 	snap3Mark = null;
-	$('status-snap').textContent = sn ? { vtx: 'Body vertex', mid: 'Edge midpoint', cen: 'Center' }[sn.kind] : '';
+	$('status-snap').textContent = sn ? { vtx: 'Body vertex', mid: 'Edge midpoint', cen: 'Center', pt: 'Point' }[sn.kind] : '';
 	if (!sn) return requestRender();
 	snap3Mark = new THREE.Points(
 		new THREE.BufferGeometry().setFromPoints([vec3(...sn.p)]),
@@ -8973,7 +9501,7 @@ function placeHandle(h) {
 	if (h.kind === 'lin') {
 		line.geometry.setFromPoints([h.o, t]);
 		tip.position.copy(t);
-		const dir = h.d.clone().multiplyScalar(h.get() < 0 ? -1 : 1);
+		const dir = h.d.clone().multiplyScalar(h.get() < 0 && !h.arrow ? -1 : 1); // (arrow: always points along d)
 		tip.quaternion.setFromUnitVectors(vec3(0, 1, 0), dir);
 	} else {
 		const pts = [],
@@ -9233,6 +9761,7 @@ function skSolve(noDof) {
 	s.data.cons.forEach(c => {
 		if (isDim(c) && c.driven) c.val = measureDim(c, s.data);
 	});
+	dropStaleDims(s.data);
 	renderSk();
 	return r;
 }
@@ -9618,7 +10147,8 @@ function dimGeom(c, P, E) {
 	return null;
 }
 // a reference (driven) dimension displays in parentheses — it measures, it never drives
-const dimText = (c, s) => (c.driven ? '(' + s + ')' : s);
+// (ƒ: set by an expression with names)
+const dimText = (c, s) => (c.driven ? '(' + s + ')' : c.x ? 'ƒ ' + s : s);
 // draw dimensions: coloured ink with arrowheads, faded extension lines, editable labels
 function renderDims(P, E) {
 	const s = activeSketch(),
@@ -10379,7 +10909,7 @@ function editDim(cid, seed) {
 		const inp = inlineEdit(
 			r.left + r.width / 2,
 			r.top + r.height / 2,
-			c.type === 'ang' || c.type === 'angarc' ? fmtAngle(c.val) : fmtIn(c.val),
+			c.x || (dimKind(c) === 'ang' ? fmtAngle(c.val) : fmtIn(c.val)),
 			// Enter: skip when the live preview already applied this exact input
 			// (re-applying a negative value would flip its direction twice)
 			v => {
@@ -10390,8 +10920,8 @@ function editDim(cid, seed) {
 			// lastLive is recorded only when the preview really applied — driven dims
 			// never live-apply (liveSetDim rejects them), so their Enter must go through
 			v => {
-				const n = parseValue(v, c.type === 'ang' || c.type === 'angarc');
-				if (Number.isFinite(n) && n !== 0 && liveSetDim(cid, n)) lastLive = v;
+				const p = parseTyped(v, dimKind(c));
+				if (p && !usesNames(p) && p.v !== 0 && liveSetDim(cid, p.v)) lastLive = v;
 			}
 		);
 		if (seed) {
@@ -10405,6 +10935,7 @@ function editDim(cid, seed) {
 // write a numeric value into a dimension constraint, normalizing signs and angles:
 // negative linear values flip the measuring direction, angles beyond 180° wrap
 function applyDimValue(c, v) {
+	delete c.x;
 	if (c.type === 'ang') {
 		if (!Number.isFinite(v) || v === 0) return false;
 		c.val = Math.abs(v);
@@ -10447,8 +10978,10 @@ function setDimValue(cid, str) {
 	const s = activeSketch(),
 		c = s.data.cons.find(x => x.id === cid);
 	if (!c) return;
-	const v = parseValue(str, c.type === 'ang' || c.type === 'angarc');
-	if (!Number.isFinite(v)) return hint('Invalid value');
+	const typed = readTyped(str, dimKind(c));
+	if (!typed) return;
+	const { v } = typed;
+	if (/=/.test(str)) return setDimValue(cid, typed.text); // (naming it has worked the sketch out again)
 	if (c.driven) {
 		c.driven = false;
 		hint('Reference dimension converted to driving');
@@ -10458,6 +10991,8 @@ function setDimValue(cid, str) {
 		s.data = JSON.parse(before);
 		return hint('Invalid value');
 	}
+	// (a negative value has turned the dimension round: what is kept is its size)
+	if (typed.text) c.x = v > 0 ? typed.text : `-(${typed.text})`;
 	const r = solveSketch(s.data);
 	if (!r.ok) {
 		s.data = JSON.parse(before);
@@ -10835,8 +11370,13 @@ const CON_PICK = {
 // open/closed state of panel folds, remembered across re-renders (key: tool|label)
 const FOLD_STATE = {};
 const ui = {
-	num: (k, l, v) =>
-		`<div class="row"><label>${l}</label><input data-f="${k}" value="${escapeHtml(v)}"></div>`,
+	// a value field; one set by an expression with names shows that, with its value beside the label
+	num: (k, l, v) => {
+		const f = app.edit?.f,
+			x = f?.x?.[k],
+			named = x && sameValue(evalStored(x.e, x.kind), +f[k]);
+		return `<div class="row"><label>${l}${named ? ` <i class="fx">= ${escapeHtml(v)}</i>` : ''}</label><input data-f="${k}" value="${escapeHtml(named ? x.e : v)}"></div>`;
+	},
 	seg: (k, l, opts, cur) =>
 		`<div class="row">${l ? `<label>${l}</label>` : ''}<div class="seg opts">` +
 		opts
@@ -10913,11 +11453,16 @@ const ICONS = {
 	spline: '<path d="M4 17.5C6.5 5 11 5 12 12s5.5 7 8-5.5"/><circle cx="4" cy="17.5" r="1.4"/><circle cx="20" cy="6.5" r="1.4"/>',
 	skfillet: '<path d="M4 20V10a6 6 0 0 1 6-6h10"/>',
 	ellipse: '<ellipse cx="12" cy="12" rx="9" ry="5.5"/><circle cx="12" cy="12" r="1.2"/>',
-	transform: '<path d="M12 3.5v17M3.5 12h17"/><path d="M9.5 6L12 3.5 14.5 6M9.5 18l2.5 2.5 2.5-2.5M6 9.5L3.5 12 6 14.5M18 9.5l2.5 2.5-2.5 2.5"/>',
+	rotate: '<path d="M19.5 12a7.5 7.5 0 1 1-2.5-5.6"/><path d="M17.5 2.5v4.3h-4.3"/>',
+	scale: '<path d="M3.5 12.5h8v8h-8z"/><path d="M3.5 8.5v-5h17v17h-5" stroke-dasharray="2 2.4"/><path d="M12.5 11.5l5-5M14 6.5h3.5V10"/>',
+	copy: '<path d="M8.5 8.5h12v12h-12z"/><path d="M15.5 5.5v-2h-12v12h2"/>',
 	fulldef: '<path d="M20.5 12a8.5 8.5 0 0 1-15.2 5.2M3.5 12a8.5 8.5 0 0 1 15.2-5.2"/><path d="M5.1 20.8l.2-3.6 3.6.4M18.9 3.2l-.2 3.6-3.6-.4"/><path d="M9 11.5h6v5H9z"/><path d="M10.2 11.5V10a1.8 1.8 0 0 1 3.6 0v1.5"/>',
 	sweep: '<ellipse cx="6" cy="17" rx="2.6" ry="3.6"/><path d="M8.6 17C14 17 15 6 20.5 6"/><path d="M17.5 3.5l3 2.5-3 2.5"/>',
 	loft: '<ellipse cx="12" cy="18" rx="8.5" ry="2.8"/><path d="M8 5.5h8"/><path d="M3.5 18L8 5.5M20.5 18L16 5.5"/>',
 	cplane: '<path d="M3.5 19l4-4h13l-4 4z" stroke-dasharray="2 2.4"/><path d="M3.5 9.5l4-4h13l-4 4z"/><path d="M12 16V11M10 13l2-2 2 2"/>',
+	vars: '<path d="M9 20c2.5 0 3-1.5 3.5-5l1.2-8c.4-2.5 1.3-3.5 3.3-3.5M8.5 10.5h7"/><path d="M16 13.5l4.5 6M20.5 13.5l-4.5 6"/>',
+	caxis: '<path d="M4 20L20 4" stroke-dasharray="5 2 1 2"/><circle cx="8.5" cy="15.5" r="1.6"/><circle cx="15.5" cy="8.5" r="1.6"/>',
+	move: '<path d="M3.5 11h9v9.5h-9z"/><path d="M15 8.5h5.5M18 6l2.5 2.5L18 11"/><path d="M8 8V3.5M5.5 6L8 3.5 10.5 6"/>',
 	split: '<path d="M3.5 8h6v12h-6z"/><path d="M14.5 4h6v12h-6z"/><path d="M12 2.5v19" stroke-dasharray="2 2.4"/>',
 	boolean: '<path d="M3.5 3.5h11v11h-11z"/><path d="M9.5 14.5v6h11v-11h-6"/><path d="M9.5 14.5v-5h5" stroke-dasharray="2 2.4"/>',
 	mirror3: '<path d="M12 3v18" stroke-dasharray="2 2.4"/><path d="M9.5 6.5L3.5 9.5v9l6-3z"/><path d="M14.5 6.5l6 3v9l-6-3z"/>',
@@ -11176,6 +11721,32 @@ function skCommonSet(k, v, el) {
 	return false;
 }
 
+// a selection box drawn with the mouse from where it is now: drag() follows it, done() removes the box and gives the ids
+// of the sketch curves wholly inside
+function startBox() {
+	const { x: x0, y: y0 } = app.mouse,
+		el = document.createElement('div');
+	el.className = 'boxsel';
+	labelsLayer.appendChild(el);
+	const sides = () => [Math.min(x0, app.mouse.x), Math.min(y0, app.mouse.y), Math.max(x0, app.mouse.x), Math.max(y0, app.mouse.y)];
+	return {
+		drag() {
+			const [l, t, r, b] = sides();
+			Object.assign(el.style, { left: l + 'px', top: t + 'px', width: r - l + 'px', height: b - t + 'px' });
+		},
+		done() {
+			el.remove();
+			const [l, t, r, b] = sides(),
+				{ data } = activeSketch(),
+				{ P } = sketchIndex(data);
+			const inside = v => {
+				const q = toScr(skToWorld(v));
+				return q.x >= l && q.x <= r && q.y >= t && q.y <= b;
+			};
+			return app.filters.edge ? data.ents.filter(en => entityLinePts(en, P, 16).every(inside)).map(en => en.id) : [];
+		}
+	};
+}
 registerTool({
 	name: 'sselect',
 	label: 'Select',
@@ -11188,7 +11759,7 @@ registerTool({
 	},
 	deactivate() {
 		activeSketch() && (activeSketch().hover = null);
-		this.box?.remove();
+		this.dr?.box?.done();
 	},
 	move() {
 		if (this.dr) return;
@@ -11207,10 +11778,7 @@ registerTool({
 			mp = skMouse();
 		if (!it) {
 			if (!e.shiftKey) return false;
-			this.dr = { box: true, x0: app.mouse.x, y0: app.mouse.y };
-			this.box = document.createElement('div');
-			this.box.className = 'boxsel';
-			labelsLayer.appendChild(this.box);
+			this.dr = { box: startBox() };
 			return true;
 		}
 		if (!s.sel.some(x => x.k === it.k && x.id === it.id) && !e.shiftKey) s.sel = [it];
@@ -11241,14 +11809,7 @@ registerTool({
 			s = activeSketch();
 		if (!d) return;
 		if (d.box) {
-			const x = Math.min(d.x0, app.mouse.x),
-				y = Math.min(d.y0, app.mouse.y);
-			Object.assign(this.box.style, {
-				left: x + 'px',
-				top: y + 'px',
-				width: Math.abs(app.mouse.x - d.x0) + 'px',
-				height: Math.abs(app.mouse.y - d.y0) + 'px'
-			});
+			d.box.drag();
 			return;
 		}
 		const mp = skMouse();
@@ -11273,25 +11834,7 @@ registerTool({
 			s = activeSketch();
 		this.dr = null;
 		if (d && d.box) {
-			this.box.remove();
-			this.box = null;
-			const x0 = Math.min(d.x0, app.mouse.x),
-				x1 = Math.max(d.x0, app.mouse.x),
-				y0 = Math.min(d.y0, app.mouse.y),
-				y1 = Math.max(d.y0, app.mouse.y);
-			const inside = p => {
-				const q = toScr(skToWorld(p));
-				return q.x >= x0 && q.x <= x1 && q.y >= y0 && q.y <= y1;
-			};
-			const { P } = sketchIndex(s.data);
-			if (app.filters.edge)
-				s.data.ents.forEach(en => {
-					if (
-						entityLinePts(en, P, 16).every(v => inside({ x: v.x, y: v.y })) &&
-						!s.sel.some(x => x.id === en.id)
-					)
-						s.sel.push({ k: 'ent', id: en.id });
-				});
+			for (const id of d.box.done()) if (!s.sel.some(x => x.id === id)) s.sel.push({ k: 'ent', id });
 			refreshSk();
 			return;
 		}
@@ -13024,251 +13567,353 @@ hoverEntTool(
 	extendPreviewPts
 );
 
-// ── transform: move / copy / rotate / scale sketch entities ─────
-registerTool({
-	name: 'transform',
-	label: 'Transform',
-	icon: ICONS.transform,
-	key: 'g',
-	tab: 'sketch',
-	ctx: 'sketch',
-	activate() {
-		this.mode = this.mode || 'move';
-		const s = activeSketch();
-		this.items = s.sel.filter(x => x.k === 'ent').map(x => x.id);
-		this.p1 = null;
-		this.cur = null;
-		this.buf = '';
-		this.typed = null;
-		hint(this.modeHint());
-	},
-	modeHint() {
-		return {
-			move: 'Move: click curves to move, then a base point and the destination',
-			copy: 'Copy: click curves to copy, then a base point and the destination',
-			rotate: 'Rotate: click curves, then the centre point, type an angle + Enter (degrees, CCW)',
-			scale: 'Scale: click curves, then the base point, type a scale factor + Enter'
-		}[this.mode];
-	},
-	deactivate() {
-		this.items = [];
-		this.p1 = null;
-		clearPrev();
-		setHud(null);
-	},
-	move() {
-		this.cur = snapSk();
-		clearPrev();
-		this.renderPreview();
-	},
-	skHi() {
-		const o = {};
-		this.items.forEach(id => (o[id] = COLORS.sel));
-		return o;
-	},
-	// point transform for the current state; null when not ready yet
-	xf() {
-		if (!this.p1 || !this.items.length) return null;
-		const m = this.mode,
-			B = this.p1.p;
-		if (m === 'move' || m === 'copy') {
-			if (!this.cur) return null;
-			const d = vsub(this.cur.p, B);
-			return p => vadd(p, d);
-		}
-		if (m === 'rotate') {
-			if (!this.typed) return null;
-			const a = (this.typed * Math.PI) / 180,
-				cs = Math.cos(a),
-				sn = Math.sin(a);
-			return p => {
-				const w = vsub(p, B);
-				return { x: B.x + cs * w.x - sn * w.y, y: B.y + sn * w.x + cs * w.y };
-			};
-		}
-		if (!this.typed || this.typed <= 0) return null;
-		const f = this.typed;
-		return p => vadd(B, vmul(vsub(p, B), f));
-	},
-	renderPreview() {
-		if (this.p1) snapMarker(this.p1);
-		const xf = this.xf();
-		if (!xf) return;
-		const { P, E } = sketchIndex(activeSketch().data);
-		this.items.forEach(id => {
-			const e = E.get(id);
-			if (!e || e.type === 'pt') return;
-			prevLine(entityLinePts(e, P).map(v => ({ x: v.x, y: v.y })).map(xf), 0x40ff80);
-		});
-	},
-	up(e, moved) {
-		if (moved) return;
-		if (!this.items.length) return skSelToolUp(this);
-		const sn = snapSk();
-		if (!sn) return;
-		if (this.mode === 'move' || this.mode === 'copy') {
-			if (!this.p1) {
-				this.p1 = sn;
-				hint('Now click the destination');
-				clearPrev();
-				return;
-			}
-			this.cur = sn;
-			this.applyXf(this.mode === 'move' ? 'Moved' : 'Copied');
-			return;
-		}
-		// rotate / scale: the click sets the centre / base; a typed value applies
-		if (!this.p1) {
-			this.p1 = sn;
-			hint('Type the ' + (this.mode === 'rotate' ? 'angle (+ Enter)' : 'scale factor (+ Enter)'));
-		}
-	},
-	applyXf(msg) {
-		const xf = this.xf();
-		if (!xf) return;
-		const m = this.mode;
-		if (m === 'copy') {
-			const s = activeSketch();
-			let out = [];
-			const ok = skMutate(d => {
-				const { E } = sketchIndex(d);
-				out = copyEnts(
-					d,
-					this.items.map(id => E.get(id)).filter(Boolean),
-					xf,
-					false
-				);
-			}, msg);
-			if (ok) s.sel = out.map(id => ({ k: 'ent', id }));
-		} else {
-			const opts =
-				m === 'rotate'
-					? { rot: (this.typed * Math.PI) / 180 }
-					: m === 'scale'
-					  ? { scale: this.typed }
-					  : {};
-			const ok = skMutate(d => {
-				const { P, E } = sketchIndex(d);
-				const ids = new Set();
-				this.items.forEach(id => {
-					const en = E.get(id);
-					if (en) entPts(en).forEach(p => ids.add(p));
-				});
-				ids.delete('O'); // the origin never moves
-				ids.forEach(id => {
-					const p = P.get(id);
-					if (!p) return;
-					const q = xf({ x: p.x, y: p.y });
-					p.x = q.x;
-					p.y = q.y;
-				});
-				this.items.forEach(id => {
-					const en = E.get(id);
-					if (!en) return;
-					if (en.type === 'circle' && opts.scale) en.r *= opts.scale;
-					if (en.type === 'ellipse') {
-						if (opts.scale) {
-							en.rx *= opts.scale;
-							en.ry *= opts.scale;
-						}
-						if (opts.rot) en.rot = (en.rot || 0) + opts.rot;
-					}
-				});
-			}, msg);
-			if (!ok) return;
-		}
-		this.items = [];
-		this.p1 = null;
-		this.typed = null;
-		this.buf = '';
-		refreshSk();
-		hint('Click curves to transform again, or Esc to finish');
-	},
-	ok() {
-		if (this.mode === 'rotate' || this.mode === 'scale') {
-			if (!this.p1 || !this.typed) {
-				hint(this.modeHint());
-				return true;
-			}
-			this.applyXf(this.mode === 'rotate' ? 'Rotated' : 'Scaled');
-			return true;
-		}
-		return false;
-	},
-	esc() {
-		if (this.buf) {
-			this.buf = '';
-			this.typed = null;
-			clearPrev();
-			hint(this.modeHint());
-			return true;
-		}
-		if (this.p1) {
-			this.p1 = null;
-			clearPrev();
-			hint(this.modeHint());
-			return true;
-		}
-		if (this.items.length) {
-			this.items = [];
-			refreshSk();
-			return true;
-		}
-		return false;
-	},
-	...toolBuf({
-		max: 8,
-		// a leading '-' is only meaningful for the rotation angle
-		test: (k, buf) =>
-			k === '-'
-				? !buf
-				: buf.replace('-', '').length < 8 && (k !== '.' || !buf.replace('-', '').includes('.')),
-		edit() {
-			const n = parseFloat(this.buf);
-			if (
-				this.buf &&
-				isFinite(n) &&
-				!/[.-]$/.test(this.buf) &&
-				!(this.mode === 'scale' && n <= 0)
-			) {
-				this.typed = n;
-				this.renderPreview();
-				hint(`${this.mode === 'rotate' ? 'Angle' : 'Scale factor'}: ${this.buf} (Enter to apply)`);
-			} else
-				hint(
-					this.buf
-						? `${this.mode === 'rotate' ? 'Angle' : 'Scale factor'}: ${this.buf} (Enter to set)`
-						: this.modeHint()
-				);
-		},
-		apply() {
-			const n = parseFloat(this.buf);
-			if (!isFinite(n) || (this.mode === 'scale' && n <= 0)) {
-				hint(this.mode === 'rotate' ? 'Type an angle in degrees' : 'Type a scale factor greater than 0');
-				return;
-			}
-			this.typed = n;
-			this.buf = '';
-			if (this.p1 && this.items.length) this.ok();
-			else hint(this.modeHint());
-		},
-		idle() {
-			this.typed = null;
-			clearPrev();
-			hint(this.modeHint());
-		}
-	}),
-	set(k, v) {
-		if (k === 'mode') {
-			this.mode = v;
-			this.items = [];
-			this.p1 = null;
-			this.typed = null;
-			this.buf = '';
-			hint(this.modeHint());
-			renderPanel();
+// ── move, copy, rotate and scale sketch curves ──────────────────
+// the angle a turned point pair or line stands at, in quarter turns, if it is a whole number of them (else null)
+const quarters = a => (Math.abs(a / (Math.PI / 2) - Math.round(a / (Math.PI / 2))) < 1e-9 ? ((Math.round(a / (Math.PI / 2)) % 4) + 4) % 4 : null);
+// Transform curves of sketch data d where they are: xf moves a point, rot (radians) and scale say how. What holds the
+// curves together goes with them: Horizontal and Vertical become each other after a quarter turn, or Parallel and
+// Perpendicular to one of them after any other; dimensions are measured again. Only what would pull the curves back
+// (a tie to something that stays) is taken off. Returns how many constraints that were.
+function transformEnts(d, ids, xf, { rot = 0, scale = 1 } = {}) {
+	const { P, E } = sketchIndex(d),
+		mine = new Set(ids),
+		moved = new Set(ids.flatMap(id => entPts(E.get(id))));
+	moved.delete('O'); // the origin never moves
+	// helper points (a line's middle, a point on a rim) go with what they belong to; body points stay with the body
+	for (const p of d.pts) {
+		if (p.aux !== 'mid' && p.aux !== 'rim') continue;
+		const def = d.cons.find(c => c.refs[0] === p.id && mine.has(c.refs[1]));
+		if (def) moved.add(p.id);
+	}
+	const inside = c => c.refs.every(id => mine.has(id) || moved.has(id));
+	for (const id of moved) {
+		const p = P.get(id);
+		Object.assign(p, xf({ x: p.x, y: p.y }));
+		// a point held on a body is held there no longer
+		if (p.ext) {
+			delete p.ext;
+			d.cons = d.cons.filter(c => !(c.type === 'fix' && c.refs[0] === id));
 		}
 	}
+	for (const id of ids) {
+		const e = E.get(id);
+		if (e.type === 'circle') e.r *= scale;
+		if (e.type === 'ellipse') {
+			e.rx *= scale;
+			e.ry *= scale;
+			e.rot = (e.rot || 0) + rot;
+		}
+	}
+	if (rot) {
+		const q = quarters(rot);
+		let first = null; // the line others are set parallel or square to
+		for (const c of [...d.cons]) {
+			if (!inside(c)) continue;
+			if (c.type === 'h' || c.type === 'v') {
+				if (q != null) {
+					if (q % 2) c.type = c.type === 'h' ? 'v' : 'h';
+				} else if (c.refs.length === 1) {
+					if (!first) {
+						first = { id: c.refs[0], type: c.type };
+						d.cons.splice(d.cons.indexOf(c), 1);
+					} else Object.assign(c, { type: c.type === first.type ? 'par' : 'perp', refs: [first.id, c.refs[0]] });
+				}
+			} else if (c.type === 'dist' && (c.mode === 'h' || c.mode === 'v')) {
+				if (q != null) {
+					if (q % 2) c.mode = c.mode === 'h' ? 'v' : 'h';
+				} else c.mode = 'a';
+			} else if (c.type === 'pat' && c.a == null) {
+				const [x, y] = [c.dx, c.dy];
+				c.dx = x * Math.cos(rot) - y * Math.sin(rot);
+				c.dy = x * Math.sin(rot) + y * Math.cos(rot);
+			}
+			if (c.lp) c.lp = xf(c.lp);
+		}
+	} else for (const c of d.cons) if (c.lp && inside(c)) c.lp = xf(c.lp);
+	if (scale !== 1) for (const c of d.cons) if (c.type === 'pat' && c.a == null && inside(c)) [c.dx, c.dy] = [c.dx * scale, c.dy * scale];
+	for (const c of d.cons) if (isDim(c) && c.refs.some(id => mine.has(id) || moved.has(id))) c.val = measureDim(c, d);
+	// what does not hold any more is taken off
+	const broken = new Set(buildSystem(d).res.filter(q => Math.abs(q.f()) > 1e-6).map(q => q.con)),
+		n = d.cons.length;
+	d.cons = d.cons.filter(c => !broken.has(c));
+	return n - d.cons.length;
+}
+// copy curves in place, with the constraints and dimensions between them; returns the new curves' ids
+function duplicateEnts(d, ids) {
+	const { P, E } = sketchIndex(d),
+		map = new Map();
+	const twin = id => {
+		if (!map.has(id)) {
+			const p = P.get(id);
+			map.set(id, addPt(d, p.x, p.y));
+		}
+		return map.get(id);
+	};
+	const out = ids.map(id => {
+		const e = clone(E.get(id));
+		for (const k of ['a', 'b', 'c', 'p']) if (e[k]) e[k] = twin(e[k]);
+		if (e.cs) e.cs = e.cs.map(twin);
+		const n = addEnt(d, e);
+		map.set(id, n);
+		return n;
+	});
+	// helper points of copied constraints
+	for (const p of d.pts.filter(p => p.aux === 'mid' || p.aux === 'rim')) {
+		const def = d.cons.find(c => c.refs[0] === p.id && ids.includes(c.refs[1]));
+		if (!def || map.has(p.id)) continue;
+		const n = twin(p.id);
+		Object.assign(
+			d.pts.find(q => q.id === n),
+			{ aux: p.aux, ...(p.on ? { on: map.get(p.on) } : {}) }
+		);
+	}
+	for (const c of [...d.cons]) if (c.type !== 'fix' && !c.ext && c.refs.every(id => map.has(id))) addCon(d, { ...clone(c), refs: c.refs.map(id => map.get(id)) });
+	return out;
+}
+// Move, Copy, Rotate and Scale. First the curves: those selected before the tool started, or clicked (twice: all that is
+// joined to it) or boxed with Shift+drag now; Enter, or a click on one of their points, goes on. Then the point to take
+// them by (or turn about), then where it goes: a click, or a typed value.
+function transformTool({ name, label, icon, key, base, last, typed, xfOf }) {
+	registerTool({
+		name,
+		label,
+		icon,
+		key,
+		tab: 'sketch',
+		ctx: 'sketch',
+		items: [],
+		activate() {
+			const s = activeSketch();
+			this.items = s.sel.filter(x => x.k === 'ent').map(x => x.id);
+			s.sel = [];
+			this.toBase(this.items.length > 0);
+		},
+		deactivate() {
+			this.dr?.done();
+			this.dr = null;
+			this.items = [];
+			this.p1 = null;
+			clearPrev();
+			setHud(null);
+		},
+		// picking curves, or (ready) the first point
+		toBase(ready) {
+			this.ready = ready;
+			this.p1 = this.cur = null;
+			this.buf = '';
+			clearPrev();
+			setHud(null);
+			this.say();
+			refreshSk();
+		},
+		say() {
+			const n = this.items.length;
+			hint(
+				!this.ready
+					? n
+						? `${label}: ${n} curve${n > 1 ? 's' : ''} — click more, or press Enter`
+						: `${label}: click the curves (double-click: all that is joined) or Shift+drag a box round them`
+					: `${label}: ${this.p1 ? last : base}`
+			);
+		},
+		skHi() {
+			return Object.fromEntries(this.items.map(id => [id, COLORS.sel]));
+		},
+		// what the mouse or the typed value stands for now: { xf, rot?, scale?, text }, or null
+		now() {
+			if (!this.p1) return null;
+			const v = this.buf && typedTransform(this.buf, typed);
+			return this.buf ? (v ? xfOf(this.p1.p, null, v) : null) : this.cur ? xfOf(this.p1.p, this.cur.p) : null;
+		},
+		move() {
+			if (this.dr) return;
+			this.cur = this.ready ? snapSk(this.p1?.p) : null;
+			this.renderPreview();
+		},
+		renderPreview() {
+			requestRender();
+			clearPrev();
+			if (this.p1) snapMarker(this.p1);
+			if (this.cur && !this.buf) snapMarker(this.cur);
+			const t = this.now();
+			setHud(t?.text || (this.buf ? this.buf : null));
+			if (!t) return;
+			const { P, E } = sketchIndex(activeSketch().data);
+			for (const id of this.items) {
+				const e = E.get(id);
+				if (e && e.type !== 'pt') prevLine(entityLinePts(e, P).map(t.xf), 0x40ff80);
+			}
+		},
+		down(e) {
+			if (this.ready || !e.shiftKey) return false;
+			this.dr = startBox();
+			return true;
+		},
+		drag() {
+			this.dr?.drag();
+		},
+		up(e, moved) {
+			if (this.dr) {
+				for (const id of this.dr.done()) if (!this.items.includes(id)) this.items.push(id);
+				this.dr = null;
+				return this.toBase(false);
+			}
+			if (moved) return;
+			if (!this.ready) {
+				// a point of the picked curves: taken by it
+				const it = pickSk(),
+					{ E } = sketchIndex(activeSketch().data);
+				if (it?.k === 'pt' && this.items.some(id => entPts(E.get(id)).includes(it.id))) this.ready = true;
+				else {
+					const c = pickSk({ noPts: true }),
+						now = e.timeStamp;
+					if (!c) return;
+					if (this.lastClick?.id === c.id && now - this.lastClick.t < 400)
+						chainFrom(activeSketch().data, c.id).forEach(x => this.items.includes(x.id) || this.items.push(x.id));
+					else if (this.items.includes(c.id)) this.items.splice(this.items.indexOf(c.id), 1);
+					else this.items.push(c.id);
+					this.lastClick = { id: c.id, t: now };
+					return this.toBase(false);
+				}
+			}
+			const sn = snapSk(this.p1?.p);
+			if (!sn) return;
+			if (!this.p1) {
+				this.p1 = sn;
+				return this.say();
+			}
+			this.cur = sn;
+			this.apply();
+		},
+		apply() {
+			const t = this.now();
+			if (!t) return hint(`${label}: ${last}`);
+			let off = 0,
+				made = null;
+			const ok = skMutate(d => {
+				const ids = t.copy ? (made = duplicateEnts(d, this.items)) : this.items;
+				off = transformEnts(d, ids, t.xf, t);
+			}, () => t.done + (off ? ` — ${off} constraint${off > 1 ? 's' : ''} to the rest of the sketch taken off` : ''));
+			if (!ok) return;
+			// more copies can be placed from the same point; anything else is done, with the result selected
+			if (name === 'copy') {
+				this.buf = '';
+				this.cur = null;
+				clearPrev();
+				setHud(null);
+				return refreshSk();
+			}
+			const ids = made || [...this.items],
+				msg = $('status-hint').textContent;
+			setTool('sselect');
+			activeSketch().sel = ids.map(id => ({ k: 'ent', id }));
+			refreshSk();
+			hint(msg);
+		},
+		ok() {
+			if (!this.ready) {
+				if (!this.items.length) return this.say();
+				return this.toBase(true);
+			}
+			if (this.p1 && this.buf) return this.apply();
+			setTool('sselect');
+		},
+		esc() {
+			if (this.p1 || (this.ready && this.items.length)) return this.toBase(!!this.p1), true;
+			if (!this.items.length) return false;
+			this.items = [];
+			return this.toBase(false), true;
+		},
+		bufKey(k) {
+			if (!this.p1) {
+				this.say();
+				return true;
+			}
+			this.buf = this.buf || '';
+			if (k === 'back') this.buf = this.buf.slice(0, -1);
+			else if (this.buf.length < 20) this.buf += k;
+			this.renderPreview();
+			hint(`${label} — ${typed.label}: ${this.buf || '…'} (Enter to apply)`);
+			return true;
+		},
+		bufEnter() {
+			this.apply();
+		},
+		bufClear() {
+			this.buf = '';
+			this.renderPreview();
+			this.say();
+		},
+		set(k, v) {
+			if (k === 'mode') this.mode = v;
+		}
+	});
+}
+// typed numbers of a transform: typed.n of them, separated by commas; null while they make no sense
+function typedTransform(buf, { n, ok = () => true }) {
+	const v = buf.split(',').map(t => (/^-?(\d+\.?\d*|\.\d+)$/.test(t) ? parseFloat(t) : NaN));
+	if (n === 2 && v.length === 1) v.push(0);
+	return v.length === n && v.every(Number.isFinite) && ok(...v) ? v : null;
+}
+const shiftBy = (d, copy) => ({
+	xf: p => vadd(p, d),
+	copy,
+	text: `${fmtLen(d.x)}, ${fmtLen(d.y)}`,
+	done: `${copy ? 'Copied' : 'Moved'} by ${fmtLen(d.x)}, ${fmtLen(d.y)}`
+});
+for (const [name, label, icon, key] of [
+	['move2', 'Move', ICONS.move, 'g'],
+	['copy', 'Copy', ICONS.copy, 'v']
+])
+	transformTool({
+		name,
+		label,
+		icon,
+		key,
+		base: 'click the point to take them by',
+		last: `click where it goes, or type X,Y and Enter${name === 'copy' ? ' (again for more copies, Esc to finish)' : ''}`,
+		typed: { n: 2, label: 'X,Y' },
+		xfOf: (from, to, v) => shiftBy(v ? vmul({ x: v[0], y: v[1] }, UNIT[unitName()]) : vsub(to, from), name === 'copy')
+	});
+transformTool({
+	name: 'rotate',
+	label: 'Rotate',
+	icon: ICONS.rotate,
+	base: 'click the point to turn about',
+	last: 'move the mouse and click, or type the angle and Enter (counter-clockwise)',
+	typed: { n: 1, label: 'Angle', ok: a => a !== 0 },
+	// by mouse: from the direction of X, in whole degrees unless it is on something
+	xfOf(c, to, v) {
+		const w = to && vsub(to, c);
+		if (w && Math.hypot(w.x, w.y) < 1e-9) return null;
+		const deg = v ? v[0] : Math.round((Math.atan2(w.y, w.x) * 180) / Math.PI),
+			rot = (deg * Math.PI) / 180,
+			q = quarters(rot),
+			// (exact for quarter turns)
+			[cs, sn] = q == null ? [Math.cos(rot), Math.sin(rot)] : [[1, 0], [0, 1], [-1, 0], [0, -1]][q];
+		return {
+			xf: p => ({ x: c.x + cs * (p.x - c.x) - sn * (p.y - c.y), y: c.y + sn * (p.x - c.x) + cs * (p.y - c.y) }),
+			rot,
+			copy: TOOLS.rotate.mode === 'copy',
+			text: fmtAngle(deg) + '°',
+			done: 'Rotated by ' + fmtAngle(deg) + '°'
+		};
+	}
+});
+transformTool({
+	name: 'scale',
+	label: 'Scale',
+	icon: ICONS.scale,
+	base: 'click the point that stays',
+	last: 'type the factor and Enter',
+	typed: { n: 1, label: 'Factor', ok: k => k > 0 },
+	xfOf: (c, to, v) =>
+		v && {
+			xf: p => vadd(c, vmul(vsub(p, c), v[0])),
+			scale: v[0],
+			text: '× ' + v[0],
+			done: 'Scaled by ' + v[0]
+		}
 });
 
 registerTool({
@@ -13712,8 +14357,8 @@ function itemLabel(it) {
 			edge: 'Edge',
 			vtx: 'Vertex',
 			body: 'Body',
-			plane: 'Plane ' + it.plane,
-			axis: it.axis + ' axis',
+			plane: PLANE_AXES[it.plane] ? 'Plane ' + it.plane : featOrPre(it.plane)?.name,
+			axis: axisName(it.axis),
 			opoint: 'Origin point',
 			region: 'Profile',
 			skent: 'Sketch curve',
@@ -13729,7 +14374,7 @@ function itemProps(it) {
 	if (b) rows.push(['Body', escapeHtml(b.name)]);
 	if (it.k === 'vtx') rows.push(['X', fmtLen(it.p[0])], ['Y', fmtLen(it.p[1])], ['Z', fmtLen(it.p[2])]);
 	if (it.k === 'opoint') rows.push(['X', fmtLen(0)], ['Y', fmtLen(0)], ['Z', fmtLen(0)]);
-	if (it.k === 'axis') rows.push(['Direction', { X: '1, 0, 0', Y: '0, 1, 0', Z: '0, 0, 1' }[it.axis]]);
+	if (it.k === 'axis') rows.push(['Direction', axisLine(it.axis)?.v.toArray().map(x => +x.toFixed(4)).join(', ')]);
 	if (it.k === 'edge' && b) {
 		const e = b.edges[it.ei];
 		let L = 0;
@@ -14075,6 +14720,14 @@ function featChanged(tool) {
 		refreshHi();
 	}, 0);
 }
+// number fields of features (fields: name → one of these): what they hold, and whether they may be zero or negative
+const NUM_FIELDS = {
+	len: { kind: 'len' },
+	off: { kind: 'len', signed: true },
+	ang: { kind: 'ang' },
+	sang: { kind: 'ang', signed: true },
+	cnt: { kind: 'num' }
+};
 // shared behaviour of feature tools (extrude, revolve, fillet, chamfer, shell)
 function featureTool(def) {
 	registerTool(
@@ -14146,6 +14799,7 @@ function featureTool(def) {
 						hint(v);
 						return false;
 					}
+					dropStaleFields(ed.f);
 					pushUndo();
 					// sketches made while the feature was open go in just before it
 					const pre = (ed.pre || []).filter(sk => this.keepPre?.(sk, ed.f) ?? true);
@@ -14195,14 +14849,18 @@ function featureTool(def) {
 					const f = this.f;
 					if (!f) return;
 					const spec = this.fields[k];
-					if (spec === 'len' || spec === 'ang' || spec === 'off') {
-						const n = parseValue(v, spec === 'ang');
-						// off: a signed length (an offset may go either way)
-						if (!Number.isFinite(n) || (n <= 0 && spec !== 'off')) {
+					if (NUM_FIELDS[spec]) {
+						const { kind, signed } = NUM_FIELDS[spec],
+							typed = readTyped(v, kind),
+							n = typed?.v;
+						if (!typed) return this.renderPanel();
+						if (n <= 0 && !signed) {
 							hint('Invalid value');
 							return this.renderPanel();
 						}
 						f[k] = n;
+						if (typed.text) (f.x ||= {})[k] = { e: typed.text, kind, ...(signed ? { signed } : {}) };
+						else if (f.x) delete f.x[k];
 					} else if (spec === 'bool') f[k] = el.checked;
 					else f[k] = v;
 					this.onSet?.(k);
@@ -14752,12 +15410,14 @@ profileTool({
 	},
 	// sketch profiles and curves first; then (filling Profiles) faces of the bodies before this feature
 	pick() {
-		const it = pickRegions();
-		if (it && (it.k === 'region' || it.k === 'skent')) return it;
+		const axisBox = this.curBox() === 'axis',
+			it = pickModel({ filters: { vertex: false, edge: false, face: false, body: false }, planes: false, axes: axisBox });
+		if (it && (it.k === 'region' || it.k === 'skent' || it.k === 'axis')) return it;
 		return this.curBox() === 'prof' ? facePicking.pick() : null;
 	},
 	onPick(it) {
 		const f = this.f;
+		if (it.k === 'axis') return this.treePick(it);
 		if (it.k === 'face') {
 			const b = bodyById(it.body, true),
 				fc = b?.data.faces[it.fi];
@@ -14786,8 +15446,8 @@ profileTool({
 		let k = null;
 		if (skf) {
 			const B = skBasis(skf),
-				d = { X: vec3(1, 0, 0), Y: vec3(0, 1, 0), Z: vec3(0, 0, 1) }[it.axis];
-			if (B.o.clone().cross(d).length() < 1e-6) // the sketch origin lies on the axis
+				d = WORLD_AXES[it.axis] && vec3(...WORLD_AXES[it.axis]);
+			if (d && B.o.clone().cross(d).length() < 1e-6) // the sketch origin lies on the axis
 				k = Math.abs(d.dot(B.x)) > 0.9999 ? 'h' : Math.abs(d.dot(B.y)) > 0.9999 ? 'v' : null;
 		}
 		this.setAxis(k ? { k } : { k: 'world', axis: it.axis });
@@ -14818,6 +15478,7 @@ profileTool({
 		const f = this.f,
 			o = [...this.profileHi(), ...(f.faces || []).map(faceHi).filter(Boolean)];
 		if (f.axis.k === 'line' && f.axis.ent) o.push([{ k: 'skent', sk: f.axis.sk || f.sketch, ent: f.axis.ent }, 0xff8800]);
+		if (f.axis.k === 'world') o.push([{ k: 'axis', axis: f.axis.axis }, COLORS.sel]);
 		return o;
 	},
 	validate(f) {
@@ -14842,8 +15503,9 @@ profileTool({
 			O = sketchToWorld(B, P.get(e.a));
 			D = sketchToWorld(B, P.get(e.b)).sub(O).normalize();
 		} else if (f.axis.k === 'world') {
-			O = vec3();
-			D = vec3(...{ X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] }[f.axis.axis]);
+			const line = axisLine(f.axis.axis);
+			if (!line) return setHandles([]);
+			({ o: O, v: D } = line);
 		} else {
 			O = c.B.o.clone();
 			D = (f.axis.k === 'h' ? c.B.x : c.B.y).clone();
@@ -14879,7 +15541,7 @@ profileTool({
 				  : f.axis.k === 'v'
 				    ? 'Sketch Y axis'
 				    : f.axis.k === 'world'
-				      ? `${f.axis.axis} axis`
+				      ? escapeHtml(axisName(f.axis.axis))
 				      : `${featById(f.axis.sk || f.sketch)?.name || 'Sketch'} line`,
 			nm = f.sketch ? featById(f.sketch)?.name || '?' : null,
 			profs = [
@@ -15404,91 +16066,343 @@ featureTool({
 	}
 });
 
-// construction plane (Fusion: Construct › Offset Plane): an origin plane, another construction plane
-// or a flat face, moved off along its normal. Sketches, Mirror and the hole tool can use it.
-featureTool({
-	name: 'cplane',
-	label: 'Offset Plane',
-	icon: ICONS.cplane,
-	hintText: 'Offset plane: click an origin plane, a construction plane or a flat face, then set the distance',
-	mainField: 'off',
-	fields: { off: 'off' },
-	wantsPlanes: true,
-	make() {
-		return { id: newFeatureId(), type: 'cplane', name: nextName('cplane'), ref: null, off: 10 };
+// ── construction planes and axes, and what they are made from ──
+// the ways to make them (how): their button, and what to pick, in order: 'plane' (a plane or flat face), 'line' (an
+// edge, sketch line, axis or round face) or 'pt' (a corner, middle, centre, sketch point or the origin)
+const CONSTRUCT = {
+	cplane: {
+		off: { label: 'Offset', slots: [['plane', 'From']], note: 'Negative distances go the other way.' },
+		angle: {
+			label: 'Angle',
+			slots: [['line', 'Through'], ['plane', 'Angle from']],
+			note: 'The plane goes through the line, turned about it.'
+		},
+		mid: { label: 'Mid', slots: [['plane', 'Plane 1'], ['plane', 'Plane 2']], note: 'Halfway between the two, also when they are at an angle.' },
+		'3pt': { label: '3 Points', slots: [['pt', 'Point 1'], ['pt', 'Point 2'], ['pt', 'Point 3']], note: 'Point 1 is the origin of sketches on it, and X runs to point 2.' }
 	},
-	prefill() {
-		const it = app.sel.find(x => x.k === 'plane' || isPlanarFace(x));
-		if (it) this.onPick(it);
-	},
-	treePick(it) {
-		if (it.k !== 'plane') return false;
-		this.onPick(it);
-		return true;
-	},
-	pick() {
-		const it = pickModel({ filters: { vertex: false, edge: false, body: false, face: true }, sketch: false });
-		return it && (it.k === 'plane' || isPlanarFace(it)) ? it : null;
-	},
-	onPick(it) {
-		const f = this.f;
-		if (it.k === 'plane') {
-			// not itself, nor a plane made from this one
-			for (let p = it.plane; p; p = featById(p)?.ref?.name) if (p === f.id) return hint('Pick another plane');
-			f.ref = { k: 'plane', name: it.plane };
+	caxis: {
+		line: { label: 'Line', slots: [['line', 'Along']], note: 'A round edge or face gives the axis through its centre.' },
+		'2pt': { label: '2 Points', slots: [['pt', 'Point 1'], ['pt', 'Point 2']], note: 'It runs from point 1 to point 2.' },
+		'2pl': { label: '2 Planes', slots: [['plane', 'Plane 1'], ['plane', 'Plane 2']], note: 'The line where the two planes meet.' },
+		square: { label: 'Square', slots: [['plane', 'Square to'], ['pt', 'Through']], note: 'It goes through the point, square to the plane.' }
+	}
+};
+const PICK_WHAT = {
+	plane: 'Click a plane or a flat face',
+	line: 'Click an edge, a sketch line, an axis or a round face',
+	pt: 'Click a corner, a middle or centre, or a sketch point'
+};
+// the point under the mouse: of a body (as snap3), of a finished sketch, or the origin
+function pickPoint(pick) {
+	const sn = snap3(pick);
+	showSnap3(sn);
+	if (sn) return { k: 'bpt', p: sn.p, body: sn.body };
+	const near = [];
+	const consider = (w, it) => {
+		const q = toScr(w),
+			d = Math.hypot(q.x - app.mouse.x, q.y - app.mouse.y);
+		if (!q.behind && d < 10) near.push({ d, it });
+	};
+	const shown = new Set(gSketches.children.flatMap(g => g.children.map(c => c.userData.sk)));
+	for (const id of shown) {
+		const skf = featOrPre(id);
+		if (skf?.type !== 'sketch') continue;
+		const B = skBasis(skf);
+		for (const p of skf.data.pts) if (p.id !== 'O' || skf.data.ents.some(e => entPts(e).includes('O'))) consider(sketchToWorld(B, p), { k: 'skpt', sk: id, p: p.id });
+	}
+	if (originMarks.O.visible) consider(vec3(), { k: 'opoint' });
+	near.sort((a, b) => a.d - b.d);
+	if (near[0]) showSnap3({ kind: 'pt', p: toArray3(refPos3(near[0].it)) });
+	return near[0]?.it || null;
+}
+// what is under the mouse for a kind of reference (see CONSTRUCT); pick: on the bodies before the feature being edited
+function pickRef(kind, pick) {
+	if (kind === 'pt') return pickPoint(pick);
+	showSnap3(null);
+	if (kind === 'plane') {
+		const it = pickModel({ pick, filters: { vertex: false, edge: false, body: false, face: true }, sketch: false });
+		return it && (it.k === 'plane' || flatPick(it, pick)) ? it : null;
+	}
+	const it = pickModel({ pick, filters: { vertex: false, edge: true, body: false, face: true }, planes: false, axes: true });
+	if (it?.k === 'skent') return featById(it.sk)?.data.ents.find(e => e.id === it.ent)?.type === 'line' ? it : null;
+	if (it?.k === 'edge') return ['LINE', 'CIRCLE'].includes(bodyById(it.body, pick)?.edges[it.ei]?.t) ? it : null;
+	if (it?.k === 'face') return ['CYLINDRE', 'CONE', 'TORUS'].includes(bodyById(it.body, pick)?.data.faces[it.fi]?.t) ? it : null;
+	return it?.k === 'axis' ? it : null;
+}
+const flatPick = (it, pick) => it.k === 'face' && bodyById(it.body, pick)?.data.faces[it.fi]?.t === 'PLANE';
+// a pick as a stored reference (see DOCUMENT DATA)
+function refOf(it, pick) {
+	switch (it.k) {
+		case 'plane':
+			return { k: 'plane', name: it.plane };
+		case 'axis':
+			return { k: 'axis', axis: it.axis };
+		case 'face':
+			return { k: 'face', ...faceSigOf(bodyById(it.body, pick), it.fi) };
+		case 'edge':
+			return { k: 'edge', ...edgeSigOf(it, pick) };
+		case 'bpt':
+			return { k: 'bpt', e: edgeSigOf(it.body, pick), at: it.body.k };
+		case 'skent':
+			return { k: 'skline', sk: it.sk, ent: it.ent };
+	}
+	return { ...it }; // opoint, skpt
+}
+// where a point reference is, as far as the page knows
+function refPos3(x) {
+	if (x.k === 'opoint') return vec3();
+	if (x.k === 'skpt') {
+		const skf = featOrPre(x.sk),
+			p = skf?.data.pts.find(q => q.id === x.p);
+		return p ? sketchToWorld(skBasis(skf), p) : null;
+	}
+	const { e, at } = x;
+	if (at !== 'c') return vec3(...e[at]);
+	// a full circle's middle point is opposite its start
+	return sigNear(e.a, e.b) ? vec3(...e.a).add(vec3(...e.m)).multiplyScalar(0.5) : circle3([e.a, e.m, e.b].map(p => vec3(...p)))?.c || null;
+}
+// a reference in words
+function refName(x) {
+	const nameOf = id => (bodyById(id, true) || bodyById(id))?.name || '?',
+		sk = () => featOrPre(x.sk)?.name || '?';
+	switch (x.k) {
+		case 'plane':
+			return PLANE_AXES[x.name] ? x.name + ' plane' : featOrPre(x.name)?.name || '?';
+		case 'axis':
+			return axisName(x.axis);
+		case 'opoint':
+			return 'Origin';
+		case 'face':
+			return `${{ PLANE: 'Flat face', CYLINDRE: 'Cylinder', CONE: 'Cone', TORUS: 'Ring' }[x.t] || 'Face'} · ${nameOf(x.body)}`;
+		case 'edge':
+			return edgeName(x);
+		case 'bpt':
+			return `${{ m: 'Middle', c: 'Centre' }[x.at] || 'Corner'} · ${nameOf(x.e.body)}`;
+		case 'skpt':
+			return 'Point · ' + sk();
+	}
+	return 'Line · ' + sk();
+}
+// a reference to highlight: [pick, colour], or null
+function refHi(x, pick) {
+	const hi = it => [it, COLORS.sel];
+	if (x.k === 'plane') return hi({ k: 'plane', plane: x.name });
+	if (x.k === 'axis') return hi({ k: 'axis', axis: x.axis });
+	if (x.k === 'skline') return hi({ k: 'skent', sk: x.sk, ent: x.ent });
+	const b = (x.k === 'face' || x.k === 'edge') && bodyById(x.body, pick),
+		src = pick ? 'pick' : 'main';
+	if (x.k === 'face') {
+		const fi = b ? b.data.faces.findIndex(y => sameFace(y, x)) : -1;
+		return fi >= 0 ? hi({ k: 'face', body: x.body, fi, src }) : null;
+	}
+	if (x.k === 'edge') {
+		const ei = b ? b.edges.findIndex(e => sameEdge(e, x)) : -1;
+		return ei >= 0 ? hi({ k: 'edge', body: x.body, ei, src }) : null;
+	}
+	const p = refPos3(x);
+	return p ? hi({ k: 'vtx', p: toArray3(p) }) : null;
+}
+// a plane reference's point and normal, and a line reference's point and direction, for the drag handles
+function refPlaneNow(x) {
+	if (x.k === 'plane') return plBasis(x.name);
+	return { o: vec3(...x.c), n: vec3(...x.n) };
+}
+function refLineNow(x) {
+	if (x.k === 'axis') return axisLine(x.axis);
+	if (x.k === 'skline') {
+		const skf = featOrPre(x.sk),
+			e = skf?.data.ents.find(y => y.id === x.ent);
+		if (e?.type !== 'line') return null;
+		const { P } = sketchIndex(skf.data),
+			[a, b] = [e.a, e.b].map(id => sketchToWorld(skBasis(skf), P.get(id)));
+		return { o: a.clone().lerp(b, 0.5), v: b.sub(a).normalize() };
+	}
+	if (x.k !== 'edge' || x.t !== 'LINE') return null;
+	return { o: vec3(...x.m), v: vec3(...x.b).sub(vec3(...x.a)).normalize() };
+}
+// Plane and Axis: a way to make it (how) and a box for each thing it is made from; a click fills the active box and
+// goes on to the next empty one
+function constructTool(def) {
+	const type = def.name,
+		hows = CONSTRUCT[type],
+		slotsOf = f => hows[f.how].slots;
+	return featureTool({
+		key: undefined,
+		wantsPlanes: true,
+		slot: 0,
+		make() {
+			this.slot = 0;
+			return { id: newFeatureId(), type, name: nextName(type), how: Object.keys(hows)[0], refs: [], ...def.values };
+		},
+		// what is selected goes into the first box it fits
+		prefill(f) {
+			const kinds = it =>
+				it.k === 'plane' || isPlanarFace(it) ? 'plane' : ['edge', 'axis', 'skent'].includes(it.k) || (it.k === 'face' && !isPlanarFace(it)) ? 'line' : null;
+			for (const it of app.sel) if (kinds(it) && kinds(it) === slotsOf(f)[this.slot]?.[0]) this.onPick(it);
+		},
+		pick() {
+			const kind = slotsOf(this.f)[this.slot]?.[0];
+			return kind ? pickRef(kind) : null;
+		},
+		treePick(it) {
+			const f = this.f,
+				kind = { plane: 'plane', axis: 'line', opoint: 'pt' }[it.k];
+			if (!kind) return false;
+			// into the active box, or the first empty one that takes it
+			const slots = slotsOf(f),
+				i = slots[this.slot]?.[0] === kind ? this.slot : slots.findIndex(([k], j) => k === kind && !f.refs[j]);
+			if (i < 0) return false;
+			this.slot = i;
+			this.onPick(it);
+			return true;
+		},
+		onPick(it) {
+			const f = this.f,
+				at = app.edit.isNew ? app.edit.idx : featIdx(f.id);
+			if (it.k === 'plane' || it.k === 'axis') {
+				// only what was made before this one
+				const id = it.plane || it.axis,
+					i = featIdx(id);
+				if (id === f.id || i >= at) return hint('Pick one made before this');
+			}
+			const x = refOf(it);
+			f.refs[this.slot] = x;
+			if (f.how === 'off') {
+				// a face's plane keeps the axes it has now
+				if (x.k === 'face') f.basis = faceBasis(it).basis;
+				else delete f.basis;
+			}
+			const slots = slotsOf(f),
+				next = slots.findIndex((_, i) => !f.refs[i]);
+			if (next >= 0) this.slot = next;
+			else showSnap3(null);
+			hint(next >= 0 ? `${slots[next][1]}: ${PICK_WHAT[slots[next][0]].toLowerCase()}` : 'Set the value, or OK');
+		},
+		onSet(k) {
+			const f = this.f;
+			if (k !== 'how') return;
+			// the first pick stays if it still fits
+			const x = f.refs[0],
+				is = x && (x.k === 'plane' || (x.k === 'face' && x.t === 'PLANE') ? 'plane' : ['skpt', 'bpt', 'opoint'].includes(x.k) ? 'pt' : 'line');
+			f.refs = is === slotsOf(f)[0][0] ? [x] : [];
 			delete f.basis;
-		} else {
-			const fb = faceBasis(it);
-			if (!fb) return;
-			f.ref = { k: 'face', ...fb.face };
-			f.basis = fb.basis;
-			setPlane(f.id, fb.basis);
-		}
+			this.slot = Math.min(f.refs.length, slotsOf(f).length - 1);
+			hint(PICK_WHAT[slotsOf(f)[this.slot][0]]);
+		},
+		onAct(a) {
+			if (!a.startsWith('slot-')) return;
+			this.slot = +a.slice(5);
+			hint(PICK_WHAT[slotsOf(this.f)[this.slot][0]]);
+			this.renderPanel();
+		},
+		remove(i, el) {
+			this.slot = +el.closest('[data-a^="slot-"]').dataset.a.slice(5);
+			this.f.refs[this.slot] = undefined;
+		},
+		extraHi() {
+			return (this.f?.refs || []).map(x => x && refHi(x)).filter(Boolean);
+		},
+		onBuilt() {
+			this.mkHandles();
+			refreshHi();
+		},
+		validate(f) {
+			const st = featStatus(f.id),
+				i = slotsOf(f).findIndex((_, i) => !f.refs[i]);
+			return i >= 0 ? PICK_WHAT[slotsOf(f)[i][0]] : st && !st.ok ? st.err : null;
+		},
+		commit(f) {
+			f.refs.length = slotsOf(f).length;
+			// where it is now, for when what it is made from has gone
+			const at = app.built.planes.get(f.id);
+			if (at) f.at = at;
+			app.hiddenOrigin.delete(f.id);
+		},
+		panel() {
+			const f = this.f;
+			if (!f) return null;
+			const slots = slotsOf(f);
+			return this.panelOf(
+				ui.seg('how', '', Object.entries(hows).map(([k, h]) => [k, h.label]), f.how) +
+					slots
+						.map(([kind, label], i) =>
+							ui.sec(label, `<div data-a="slot-${i}">${ui.box(f.refs[i] ? [refName(f.refs[i])] : [], PICK_WHAT[kind], this.slot === i && !f.refs[i])}</div>`)
+						)
+						.join('') +
+					(def.valuesHTML?.(f) || '') +
+					ui.note(hows[f.how].note)
+			);
+		},
+		mkHandles() {
+			setHandles([]);
+		},
+		...def
+	});
+}
+constructTool({
+	name: 'cplane',
+	label: 'Plane',
+	icon: ICONS.cplane,
+	hintText: 'Plane: click a plane or a flat face to go off from, or choose another way to make one',
+	fields: { how: 'str', off: 'off', angle: 'sang', flip: 'bool' },
+	mainField() {
+		return this.f?.how === 'angle' ? 'angle' : 'off';
 	},
-	onBuilt() {
-		this.mkHandles();
+	values: { off: 10, angle: 45, flip: false },
+	valuesHTML(f) {
+		if (f.how === 'off') return ui.num('off', 'Distance', fmtIn(+f.off || 0));
+		if (f.how === 'angle') return ui.num('angle', 'Angle', fmtAngle(+f.angle || 0));
+		// (between parallel planes there is only one)
+		const [a, b] = f.refs;
+		return f.how === 'mid' && a && b && refPlaneNow(a).n.clone().cross(refPlaneNow(b).n).length() > 1e-6 ? ui.chk('flip', 'The other way', f.flip) : '';
 	},
 	mkHandles() {
 		const f = this.f;
-		if (!f?.ref) return setHandles([]);
-		const B = cplaneBasis({ ...f, off: 0 }),
-			o = f.ref.k === 'face' ? B.o.clone().add(vec3(...f.ref.c).sub(B.o).projectOnPlane(B.n)) : B.o;
-		setHandles([
-			{
-				kind: 'lin',
-				o,
-				d: B.n,
-				get: () => +f.off || 0,
-				set: v => {
-					f.off = Math.round(v * 10) / 10;
-					this.dragUpd();
-				},
-				step: app.grid > 0 ? Math.min(app.grid, 1) : 0.5
-			}
-		]);
-	},
-	onSet() {
-		this.mkHandles();
-		renderSketches();
-	},
-	dragUpd() {
-		renderSketches();
-		clearTimeout(this._t);
-		this._t = setTimeout(() => this.renderPanel(), 60);
-	},
-	validate(f) {
-		return !f.ref ? 'Pick a plane or a flat face' : null;
-	},
-	panel() {
-		const f = this.f;
-		if (!f) return null;
-		const txt = !f.ref ? [] : f.ref.k === 'face' ? ['Plane of the picked flat face'] : [plBasis(f.ref.name).name + ' plane'];
-		return this.panelOf(
-			ui.sec('Reference', ui.box(txt, 'Click an origin plane, a construction plane or a flat face', !f.ref)) +
-				ui.num('off', 'Distance', fmtIn(+f.off || 0)) +
-				ui.note('Negative distances go the other way. Sketch on the new plane from the model tree or the view.')
-		);
+		if (!f) return setHandles([]);
+		const [a, b] = f.refs,
+			upd = () => this.dragUpd();
+		if (f.how === 'off' && a) {
+			const { o, n } = refPlaneNow(a);
+			setHandles([
+				{
+					kind: 'lin',
+					o,
+					d: f.basis ? vec3(...f.basis.n) : n,
+					get: () => +f.off || 0,
+					set: v => {
+						f.off = Math.round(v * 10) / 10;
+						upd();
+					},
+					step: app.grid > 0 ? Math.min(app.grid, 1) : 0.5
+				}
+			]);
+		} else if (f.how === 'angle' && a && b && refLineNow(a)) {
+			const { o, v } = refLineNow(a),
+				u = v.clone().cross(refPlaneNow(b).n); // along the plane at no angle
+			if (u.length() < 1e-6) return setHandles([]);
+			setHandles([
+				{
+					kind: 'ang',
+					c: o,
+					ax: v,
+					u: u.normalize(),
+					rad: 25,
+					get: () => +f.angle || 0,
+					set: v => {
+						f.angle = v;
+						upd();
+					}
+				}
+			]);
+		} else setHandles([]);
 	}
+});
+constructTool({
+	name: 'caxis',
+	label: 'Axis',
+	icon: ICONS.caxis,
+	hintText: 'Axis: click an edge, a sketch line or a round face, or choose another way to make one',
+	fields: { how: 'str' }
 });
 
 // what a Mirror / pattern copies (Fusion's Object type): whole bodies, or features picked in the
@@ -15764,6 +16678,232 @@ featureTool({
 	}
 });
 
+// move, copy or turn whole bodies: by distances along X, Y, Z (typed, dragged, or from one picked point to another), or by
+// an angle about an axis. Bodies are picked as they are shown; points and the axis on the bodies as they were before.
+featureTool({
+	name: 'move',
+	label: 'Move',
+	icon: ICONS.move,
+	key: 'v',
+	hintText: 'Move: click the bodies, then type distances, drag an arrow, or use two points',
+	fields: { how: 'str', dx: 'off', dy: 'off', dz: 'off', angle: 'sang', n: 'cnt', keep: 'bool', axis: 'str', about: 'str' },
+	mainField() {
+		return this.f?.how === 'turn' ? 'angle' : 'dx';
+	},
+	make() {
+		return {
+			id: newFeatureId(),
+			type: 'move',
+			name: nextName('move'),
+			how: 'move',
+			target: [],
+			dx: 0,
+			dy: 0,
+			dz: 0,
+			axis: 'Z',
+			about: 'mid',
+			angle: 90,
+			keep: false,
+			n: 1
+		};
+	},
+	// which box clicks fill: 'obj' (bodies), 'pts' (two points) or 'edge' (the axis); from: the first of the two points
+	box: 'obj',
+	from: null,
+	prefill(f) {
+		this.box = 'obj';
+		this.from = null;
+		for (const it of app.sel) {
+			const id = it.body && this.source(it.body);
+			if (id && !f.target.includes(id)) f.target.push(id);
+		}
+		if (!f.target.length && app.built.bodies.length === 1) f.target.push(app.built.bodies[0].id);
+	},
+	// a copy made by this feature stands for the body it was made from
+	source(id) {
+		return id.split('_' + this.f.id + '_')[0];
+	},
+	onSet(k) {
+		const f = this.f;
+		if (k === 'axis') this.box = f.axis === 'edge' && !f.edge ? 'edge' : 'obj';
+		if (k === 'how') {
+			if (f.how !== 'turn' ? this.box === 'edge' : this.box === 'pts') this.box = 'obj';
+			f.name = f.name.replace(/^(Move|Copy|Rotate)(?=\d*$)/, { move: 'Move', copy: 'Copy', turn: 'Rotate' }[f.how]);
+		}
+	},
+	treePick(it) {
+		const f = this.f;
+		if (it.k === 'axis' && f.how === 'turn') {
+			f.axis = it.axis;
+			f.about = 'origin'; // the axis itself, not one like it through the body
+		} else if (it.k === 'body') {
+			this.box = 'obj';
+			this.onPick(it);
+		} else return false;
+		return true;
+	},
+	pick() {
+		if (this.box === 'pts') return pickPoint(true);
+		if (this.box === 'edge') return pickRef('line', true);
+		return pickModel({ filters: { vertex: false, edge: false, face: false, body: true }, planes: false, sketch: false });
+	},
+	onPick(it) {
+		const f = this.f;
+		if (this.box === 'edge') {
+			if (it.k === 'axis') return this.treePick(it);
+			f.axis = 'edge';
+			f.edge = refOf(it, true);
+			this.box = 'obj';
+			return hint('Type the angle');
+		}
+		if (this.box === 'pts') {
+			const p = it.k === 'bpt' ? vec3(...it.p) : refPos3(it);
+			if (!this.from) {
+				this.from = p;
+				return hint('Now click where that point goes');
+			}
+			const d = p.clone().sub(this.from);
+			for (const k of 'xyz') f['d' + k] = +d[k].toFixed(9);
+			this.from = null;
+			this.box = 'obj';
+			showSnap3(null);
+			return hint('Moved from the first point to the second');
+		}
+		const id = it.body && this.source(it.body),
+			i = f.target.indexOf(id);
+		if (!id) return;
+		i >= 0 ? f.target.splice(i, 1) : f.target.push(id);
+	},
+	onAct(a) {
+		if (a === 'clr-pts') {
+			this.from = null;
+			this.box = 'pts';
+		} else if (a === 'clr-edge') {
+			delete this.f.edge;
+			this.box = 'edge';
+			return featChanged(this);
+		} else if (a.startsWith('box-')) this.box = a.slice(4);
+		else return;
+		hint({ obj: 'Click the bodies', pts: 'Click a point, then where it goes', edge: PICK_WHAT.line }[this.box]);
+		this.renderPanel();
+		refreshHi();
+	},
+	remove(i) {
+		this.box = 'obj';
+		this.f.target.splice(i, 1);
+	},
+	extraHi() {
+		const f = this.f;
+		if (!f) return [];
+		const out = f.target.map(id => [{ k: 'body', body: id }, COLORS.sel]);
+		if (f.how === 'turn' && f.axis !== 'edge') out.push([{ k: 'axis', axis: f.axis }, COLORS.sel]);
+		if (f.how === 'turn' && f.axis === 'edge' && f.edge) out.push(refHi(f.edge, true));
+		if (this.from) out.push([{ k: 'vtx', p: toArray3(this.from) }, 0xff8800]);
+		return out.filter(Boolean);
+	},
+	onBuilt() {
+		this.mkHandles();
+	},
+	// the box round the picked bodies as they were
+	boxBefore() {
+		const box = new THREE.Box3();
+		for (const id of this.f.target) {
+			const b = bodyById(id, true);
+			if (b) bodyBox(b).forEach(p => box.expandByPoint(vec3(...p)));
+		}
+		return box.isEmpty() ? null : box;
+	},
+	mkHandles() {
+		const f = this.f,
+			box = f && this.boxBefore();
+		if (!box) return setHandles([]);
+		const c = box.getCenter(vec3()),
+			size = box.getSize(vec3()).length() / 2,
+			upd = () => this.dragUpd();
+		if (f.how !== 'turn') {
+			const step = app.grid > 0 ? Math.min(app.grid, 1) : 0.5,
+				d = vec3(+f.dx, +f.dy, +f.dz);
+			// each arrow starts just outside the body, which it goes along with
+			return setHandles(
+				Object.entries(WORLD_AXES).map(([k, v]) => {
+					const dir = vec3(...v),
+						key = 'd' + k.toLowerCase(),
+						out = box.getSize(vec3()).dot(dir) / 2 + size * 0.25,
+						o = c.clone().add(d).addScaledVector(dir, out - d.dot(dir));
+					return {
+						kind: 'lin',
+						arrow: true,
+						o,
+						d: dir,
+						get: () => +f[key] || 0,
+						set: x => {
+							f[key] = Math.round(x * 1000) / 1000;
+							upd();
+						},
+						step
+					};
+				})
+			);
+		}
+		const line = f.axis === 'edge' ? f.edge && refLineNow(f.edge) : f.about !== 'origin' && WORLD_AXES[f.axis] ? { o: c, v: vec3(...WORLD_AXES[f.axis]) } : axisLine(f.axis);
+		if (!line) return setHandles([]);
+		const { o, v } = line,
+			foot = o.clone().addScaledVector(v, c.clone().sub(o).dot(v)),
+			w = c.clone().sub(foot),
+			far = w.length() > 1e-6 * size;
+		setHandles([
+			{
+				kind: 'ang',
+				c: foot,
+				ax: v,
+				u: far ? w.clone().normalize() : (Math.abs(v.x) < 0.9 ? vec3(1, 0, 0) : vec3(0, 1, 0)).projectOnPlane(v).normalize(),
+				rad: Math.max(far ? w.length() : 0, size * 1.1),
+				get: () => +f.angle || 0,
+				set: a => {
+					f.angle = a;
+					upd();
+				}
+			}
+		]);
+	},
+	validate(f) {
+		return !f.target.length ? 'Pick the bodies' : f.how === 'turn' && f.axis === 'edge' && !f.edge ? PICK_WHAT.line : null;
+	},
+	commit() {
+		showSnap3(null);
+	},
+	panel() {
+		const f = this.f;
+		if (!f) return null;
+		const nameOf = id => (bodyById(id, true) || bodyById(id))?.name || '?',
+			box = (k, items, ph) => `<div data-a="box-${k}">${ui.box(items, ph, this.box === k)}</div>`,
+			copies = ui.num('n', 'Copies', f.n);
+		let h =
+			ui.seg('how', '', [['move', 'Move'], ['copy', 'Copy'], ['turn', 'Rotate']], f.how) +
+			ui.sec('Bodies', box('obj', f.target.map(nameOf), 'Click bodies (view or model tree)'));
+		if (f.how !== 'turn') {
+			for (const k of 'xyz') h += ui.num('d' + k, k.toUpperCase() + ' distance', fmtIn(+f['d' + k] || 0));
+			h += ui.sec(
+				'Or by two points',
+				`<div data-a="box-pts"><div class="selbox${this.box === 'pts' ? ' active' : ''}">` +
+					(this.from
+						? `<div class="it"><span>From ${toArray3(this.from).map(v => fmtLen(v)).join(', ')}</span><span class="x" data-a="clr-pts">×</span></div>`
+						: `<div class="ph">Click here, then a point and where it goes</div>`) +
+					'</div></div>'
+			);
+			if (f.how === 'copy') h += copies + ui.note('Each copy goes one step further and is a body of its own.');
+		} else {
+			const list = buildList(),
+				axes = list.slice(0, list.findIndex(x => x.id === f.id)).filter(x => x.type === 'caxis' && !x.sup);
+			h += ui.sel('axis', 'Axis', [['X', 'X'], ['Y', 'Y'], ['Z', 'Z'], ...axes.map(x => [x.id, x.name]), ['edge', 'Edge / face']], f.axis);
+			if (WORLD_AXES[f.axis]) h += ui.seg('about', 'Through', [['mid', 'Body centre'], ['origin', 'Origin']], f.about);
+			if (f.axis === 'edge') h += `<div data-a="box-edge">${ui.box(f.edge ? [refName(f.edge)] : [], PICK_WHAT.line, this.box === 'edge').replace('data-a="rm"', 'data-a="clr-edge"')}</div>`;
+			h += ui.num('angle', 'Angle', fmtAngle(+f.angle || 0)) + ui.chk('keep', 'Keep the original (copy)', f.keep) + (f.keep ? copies : '');
+		}
+		return this.panelOf(h);
+	}
+});
+
 // split bodies: two selections, as in Mirror: the bodies, and what to split them with (any number of planes, faces,
 // bodies and sketch curves, one after the other). Picks are made on the bodies as they were before the split.
 featureTool({
@@ -15890,6 +17030,17 @@ featureTool({
 	}
 });
 
+// the axes a pattern can go along or about: the origin's, the construction axes made before it, or a picked edge
+const axisOptions = f => {
+	const list = buildList();
+	return [
+		['x', 'X'],
+		['y', 'Y'],
+		['z', 'Z'],
+		...list.slice(0, list.findIndex(x => x.id === f.id)).filter(x => x.type === 'caxis' && !x.sup).map(x => [x.id, x.name]),
+		['edge', 'Edge']
+	];
+};
 // rectangular pattern: copies of the bodies (or of picked features) along two directions, each an
 // origin axis or a picked straight edge
 featureTool({
@@ -15899,7 +17050,7 @@ featureTool({
 	key: 'y',
 	hintText: 'Linear pattern: set directions (an axis, or Edge and click a straight edge), counts and spacings',
 	mainField: 'n1',
-	fields: { dir: 'str', dir2: 'str', n1: 'str', s1: 'off', n2: 'str', s2: 'off', target: 'str', ot: 'str' },
+	fields: { dir: 'str', dir2: 'str', n1: 'cnt', s1: 'off', n2: 'cnt', s2: 'off', target: 'str', ot: 'str' },
 	...copyFeatPick,
 	// an axis clicked in the model tree (or selected first) sets direction 1
 	treePick(it) {
@@ -15943,7 +17094,7 @@ featureTool({
 	panel() {
 		const f = this.f;
 		if (!f) return null;
-		const dirs = [['x', 'X'], ['y', 'Y'], ['z', 'Z'], ['edge', 'Edge']],
+		const dirs = axisOptions(f),
 			edgeBox = (on, e) => (on ? ui.box(e ? ['Straight edge picked'] : [], 'Click a straight edge', !e) : '');
 		return this.panelOf(
 			copyTypeHTML(f) +
@@ -15971,7 +17122,7 @@ featureTool({
 	icon: ICONS.patternC,
 	hintText: 'Circular pattern: set the axis (an origin axis, or Edge and click an edge), count and total angle',
 	mainField: 'n',
-	fields: { axis: 'str', n: 'str', angle: 'ang', target: 'str', ot: 'str' },
+	fields: { axis: 'str', n: 'cnt', angle: 'ang', target: 'str', ot: 'str' },
 	...copyFeatPick,
 	treePick(it) {
 		if (it.k !== 'axis') return false;
@@ -16001,7 +17152,7 @@ featureTool({
 		if (!f) return null;
 		return this.panelOf(
 			copyTypeHTML(f) +
-				ui.sel('axis', 'Axis', [['x', 'X'], ['y', 'Y'], ['z', 'Z'], ['edge', 'Edge']], f.axis) +
+				ui.sel('axis', 'Axis', axisOptions(f), f.axis) +
 				(f.axis === 'edge' ? ui.box(f.ax ? ['Edge picked'] : [], 'Click a straight or circular edge', !f.ax) : '') +
 				ui.num('n', 'Count', f.n) +
 				ui.num('angle', 'Total angle (deg)', f.angle) +
@@ -16608,7 +17759,10 @@ const TOOLBAR = {
 		'trim',
 		'extend',
 		'offset',
-		'transform',
+		'move2',
+		'copy',
+		'rotate',
+		'scale',
 		'|',
 		'mirror',
 		'patternL',
@@ -16618,7 +17772,8 @@ const TOOLBAR = {
 		'constr',
 		'|',
 		'dim',
-		'fulldef'
+		'fulldef',
+		'vars'
 	],
 	// grouped as Fusion's solid toolbar: create | modify | copy | construct
 	feature: [
@@ -16633,6 +17788,7 @@ const TOOLBAR = {
 		'fillet',
 		'chamfer',
 		'shell',
+		'move',
 		'split',
 		'boolean',
 		'|',
@@ -16640,7 +17796,10 @@ const TOOLBAR = {
 		'patternl',
 		'patternc',
 		'|',
-		'cplane'
+		'cplane',
+		'caxis',
+		'|',
+		'vars'
 	],
 	inspect: ['select', '|', 'measure', 'props']
 };
@@ -16673,11 +17832,9 @@ const MODES = {
 		['both', 'Both sides'],
 		['cap', 'Both + caps']
 	],
-	transform: [
-		['move', 'Move'],
-		['copy', 'Copy'],
-		['rotate', 'Rotate'],
-		['scale', 'Scale']
+	rotate: [
+		['one', 'Rotate'],
+		['copy', 'Rotate a copy']
 	],
 	mirror: [
 		['line', 'Line'],
@@ -16745,6 +17902,10 @@ function drawToolbar() {
 			if (sk) h += tbBtn('data-act="fulldef"', false, 'Fully define sketch: relations, then dimensions from the origin, on what is still free', ICONS.fulldef, 'FullDef', 'sk');
 			continue;
 		}
+		if (n === 'vars') {
+			h += tbBtn('data-act="vars"', false, 'Named dimensions: values with a name, to use in number fields and sketch dimensions', ICONS.vars, 'Names', app.tab === 'sketch' ? 'sk' : 'ft');
+			continue;
+		}
 		if (n === 'select' && sk) n = 'sselect';
 		if (n === 'sketch' && sk) continue;
 		const t = TOOLS[n];
@@ -16756,7 +17917,7 @@ function drawToolbar() {
 			t.label,
 			app.tab === 'inspect' || t.tab === 'inspect'
 				? 'in'
-				: t.isFeature || n === 'cplane'
+				: t.isFeature
 				  ? 'ft'
 				  : t.ctx === 'sketch' || n === 'sketch'
 					? 'sk'
@@ -16910,8 +18071,8 @@ function panelFieldStep(from, back) {
 	if (!names.length || $('tool-panel').hidden) return false;
 	const i = from ? names.indexOf(from.dataset.f) : -1,
 		// from the view, Tab starts at the tool's main value (Extrude's distance …), as in Fusion
-		next = !from && names.includes(app.tool?.mainField)
-			? app.tool.mainField
+		next = !from && names.includes(mainFieldOf(app.tool))
+			? mainFieldOf(app.tool)
 			: names[(i < 0 ? (back ? names.length - 1 : 0) : i + (back ? names.length - 1 : 1)) % names.length];
 	if (from) app.tool?.set?.(from.dataset.f, from.value, from);
 	const el = list().find(x => x.dataset.f === next);
@@ -17008,14 +18169,23 @@ function drawTree() {
 				['XY', 'XZ', 'YZ'].map(p => org(p, 'plane', 'plane', 'pl-' + p, p + ' plane')).join('')
 			)
 	);
-	const cps = F.filter(f => f.type === 'cplane');
+	const cps = F.filter(f => f.type === 'cplane' || f.type === 'caxis');
 	if (cps.length)
 		h += folder(
 			'construct',
 			0,
 			`Construction (${cps.length})`,
 			'',
-			cps.map(f => row(1, `data-plane="${f.id}"`, treeIc('plane'), escapeHtml(f.name), eye('oeye', f.id, app.hiddenOrigin.has(f.id)))).join('')
+			cps.map(f => row(1, `data-${f.type.slice(1)}="${f.id}"`, treeIc(f.type.slice(1)), escapeHtml(f.name), eye('oeye', f.id, app.hiddenOrigin.has(f.id)))).join('')
+		);
+	const vars = app.doc.vars || [];
+	if (vars.length)
+		h += folder(
+			'vars',
+			0,
+			`Names (${vars.length})`,
+			'',
+			vars.map(v => row(1, 'data-vars', treeIc('vars'), escapeHtml(`${v.name} = ${valueText(evalStored(v.x, v.kind), v.kind)}`))).join('')
 		);
 	h += folder(
 		'bodies',
@@ -17098,6 +18268,7 @@ treeEl.addEventListener('click', e => {
 		app.folded.has(fold) ? app.folded.delete(fold) : app.folded.add(fold);
 		return renderTree();
 	}
+	if (e.target.closest('[data-vars]')) return openVars();
 	const it = e.target.closest('.ti');
 	// while sketching only Redefine plane takes tree clicks (a plane)
 	if (it && app.mode === 'sketch' && app.tool?.treePick?.(treeItem(it))) return;
@@ -17707,6 +18878,7 @@ const ACTIONS = {
 		$('pref-showgrid').checked = !$('pref-showgrid').checked;
 		applyPrefs();
 	},
+	vars: openVars,
 	planes: () => toggleOrigin(['XY', 'XZ', 'YZ']),
 	sketches: () => {
 		app.showSketches = !app.showSketches;
@@ -18123,6 +19295,7 @@ function markDocDot() {
 			['Toggle origin planes', 'planes'],
 			['Toggle sketches', 'sketches'],
 			['Ground under the part', 'ground'],
+			['Named dimensions', 'vars'],
 			['Preferences', 'prefs'],
 			['Display preferences', 'prefs-display'],
 			['Navigation preferences', 'prefs-nav'],
@@ -18257,11 +19430,20 @@ async function download(name, data, mime) {
 const safeName = () => (app.doc.name || 'Untitled').replace(/[^\w\-. ]+/g, '_');
 // .nano file format version. When the saved data changes shape, raise FILE_VERSION and add an
 // UPGRADES step that turns the previous version's data into the new one, so old files keep opening.
-const FILE_VERSION = 2;
+const FILE_VERSION = 3;
 const UPGRADES = {
 	// 1 → 2: edge / face references gained an optional body bounding box (box) for stricter re-matching;
 	// older references simply don't have it and keep the older matching rule, so nothing to convert
-	1: d => d
+	1: d => d,
+	// 2 → 3: construction planes are made in several ways (how) from a list of references; before, there was one: off
+	2: d => {
+		for (const f of d.doc.feats)
+			if (f?.type === 'cplane') {
+				Object.assign(f, { how: 'off', refs: [f.ref] });
+				delete f.ref;
+			}
+		return d;
+	}
 };
 // .nano text → document data, upgraded to the current version; throws a readable message if it can't
 function readNano(txt) {
@@ -18290,6 +19472,8 @@ function readNano(txt) {
 		if (problem) throw new Error(`File is damaged: ${f.name || f.id} (${problem})`);
 		ids.add(f.id);
 	}
+	if (d.doc.vars != null && !(Array.isArray(d.doc.vars) && d.doc.vars.every(v => /^[a-z_]\w*$/i.test(v?.name) && typeof v.x === 'string' && UNIT_OF[v.kind])))
+		throw new Error('File is damaged: named dimensions');
 	const roll = d.doc.roll;
 	if (roll != null && !(Number.isInteger(roll) && roll >= 0 && roll <= d.doc.feats.length))
 		throw new Error('File is damaged: history marker');
@@ -18300,6 +19484,19 @@ function featureProblem(f) {
 	const num = v => typeof v === 'number' && Number.isFinite(v);
 	const pt2 = p => p && num(p.x) && num(p.y);
 	const xyz = a => Array.isArray(a) && a.length === 3 && a.every(num);
+	// a reference of a construction feature (see refOf)
+	const edge = e => e && typeof e.body === 'string' && xyz(e.a) && xyz(e.b) && xyz(e.m);
+	const refSound = x =>
+		({
+			plane: () => typeof x.name === 'string',
+			axis: () => typeof x.axis === 'string',
+			opoint: () => true,
+			face: () => typeof x.body === 'string' && xyz(x.c) && xyz(x.n),
+			edge: () => edge(x),
+			bpt: () => edge(x.e) && ['a', 'b', 'm', 'c'].includes(x.at),
+			skpt: () => typeof x.sk === 'string' && typeof x.p === 'string',
+			skline: () => typeof x.sk === 'string' && typeof x.ent === 'string'
+		}[x?.k]?.() || false);
 	switch (f.type) {
 		case 'sketch': {
 			const d = f.data;
@@ -18383,11 +19580,11 @@ function featureProblem(f) {
 				return typeof f.pl.body === 'string' && xyz(f.pl.c) && xyz(f.pl.n) ? null : 'bad plane';
 			return 'bad plane';
 		case 'patternl':
-			return num(+f.n1) && num(+f.n2) && num(+f.s1) && num(+f.s2) && ['x', 'y', 'z', 'edge'].includes(f.dir)
+			return num(+f.n1) && num(+f.n2) && num(+f.s1) && num(+f.s2) && typeof f.dir === 'string'
 				? null
 				: 'bad pattern';
 		case 'patternc':
-			return num(+f.n) && num(+f.angle) && ['x', 'y', 'z', 'edge'].includes(f.axis)
+			return num(+f.n) && num(+f.angle) && typeof f.axis === 'string'
 				? null
 				: 'bad pattern';
 		case 'hole':
@@ -18406,11 +19603,18 @@ function featureProblem(f) {
 				return 'bad face references';
 			return num(f.t) ? null : 'bad thickness';
 		case 'cplane':
-			if (!num(+f.off)) return 'bad offset';
-			if (f.ref?.k === 'plane') return typeof f.ref.name === 'string' ? null : 'bad plane';
-			if (f.ref?.k === 'face')
-				return typeof f.ref.body === 'string' && xyz(f.ref.c) && f.basis && ['o', 'x', 'y', 'n'].every(k => xyz(f.basis[k])) ? null : 'bad face';
-			return 'bad plane';
+		case 'caxis': {
+			const slots = CONSTRUCT[f.type][f.how]?.slots;
+			if (!slots || !Array.isArray(f.refs) || f.refs.length < slots.length || !f.refs.every(refSound)) return 'bad references';
+			if (f.basis && !['o', 'x', 'y', 'n'].every(k => xyz(f.basis[k]))) return 'bad face';
+			if (f.at && !(xyz(f.at.o) && (xyz(f.at.v) || ['x', 'y', 'n'].every(k => xyz(f.at[k]))))) return 'bad position';
+			return num(+(f.off ?? 0)) && num(+(f.angle ?? 0)) ? null : 'bad value';
+		}
+		case 'move':
+			if (!Array.isArray(f.target) || !f.target.every(x => typeof x === 'string')) return 'bad bodies to move';
+			if (!['move', 'copy', 'turn'].includes(f.how) || (f.how === 'turn' && typeof f.axis !== 'string')) return 'bad move';
+			if (f.edge && !refSound(f.edge)) return 'bad axis';
+			return ['dx', 'dy', 'dz', 'angle', 'n'].every(k => num(+f[k])) ? null : 'bad distance';
 	}
 	return null;
 }
@@ -18421,7 +19625,7 @@ async function saveFile() {
 		format: 'nanocad',
 		version: FILE_VERSION,
 		units: app.units,
-		doc: { name: app.doc.name, feats: app.doc.feats, roll: app.doc.roll, seq: app.doc.seq }
+		doc: { name: app.doc.name, feats: app.doc.feats, vars: app.doc.vars || [], roll: app.doc.roll, seq: app.doc.seq }
 	};
 	// STEP files still used by a feature are saved with it
 	const used = stepFilesUsed();
@@ -18562,6 +19766,7 @@ function openText(txt, fileName = 'Untitled') {
 		{
 			name: String(doc.name || fileName.replace(/\.\w+$/, '')),
 			feats: doc.feats,
+			vars: doc.vars || [],
 			roll: doc.roll ?? null,
 			seq: doc.seq || 1000,
 			files: doc.files
@@ -18905,6 +20110,8 @@ canvas.addEventListener('pointerleave', () => {
 
 // ── keyboard ────────────────────────────────────────────────────
 // put a typed first character into a tool-panel field and give it the keyboard (Enter applies)
+// the tool's main value: a field name, or a function giving it
+const mainFieldOf = t => (typeof t?.mainField === 'function' ? t.mainField() : t?.mainField);
 function typeIntoField(name, ch) {
 	const el = $('tool-panel').hidden ? null : panelBody.querySelector(`input[data-f="${name}"]`);
 	if (!el || el.type === 'checkbox') return false;
@@ -18989,7 +20196,7 @@ document.addEventListener('keydown', e => {
 	// distance, pattern size/spacing/count, dimension values)
 	if (app.tool?.bufKey && /^[0-9.,*-]$/.test(k)) return app.tool.bufKey(k);
 	// feature tools: a typed number starts their main value (Extrude distance, Fillet radius…)
-	if (app.tool?.mainField && /^[0-9.]$/.test(k) && typeIntoField(app.tool.mainField, e.key)) {
+	if (/^[0-9.]$/.test(k) && mainFieldOf(app.tool) && typeIntoField(mainFieldOf(app.tool), e.key)) {
 		e.preventDefault();
 		return;
 	}
@@ -19192,6 +20399,10 @@ window.nanocad = {
 	updateConBar,
 	renderSk,
 	makeSpecs,
+	editFeature,
+	editDim,
+	handles: () => handles,
+	handleTip,
 	bodyRefs,
 	pickModel,
 	camera,
