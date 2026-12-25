@@ -2487,7 +2487,7 @@ body {
    P project body edges (click a face for all its edges) · I mirror · X construction · D dimension ·
    E extrude / Q revolve (finish the sketch first).<br>
    <b>Modelling:</b> S sketch · E extrude · Q revolve · W sweep · O loft · I mirror · Y linear pattern ·
-   G fillet · H chamfer · M measure.<br><br>
+   G fillet · H chamfer · X split body · M measure.<br><br>
    The Arc tool's chevron switches between 3 Point, Centre and Tangent modes; a tangent arc continues
    smoothly from the line or arc that ends at the first picked point.
    The Sketch Fillet tool (U) rounds or bevels the corner where two lines meet — type the size as digits
@@ -2548,7 +2548,8 @@ body {
 //   edges(shape) -> [{ a: start, b: end, m: middle, t: kind ('LINE', 'CIRCLE', ...) }]
 //   faces(shape) -> [{ c: centre of area, n: outward normal at the middle, t: kind ('PLANE', ...) }]
 //                                                edges and faces are passed back as listed here
-//   edgePoint(edge, 0..1) -> [x, y, z]
+//   edgePoint(edge, 0..1), facePoint(face, 0..1, 0..1) -> [x, y, z]       (on round faces the first goes round)
+//   solids(shape) -> its separate solids
 //   bounds(shape) -> [low corner, high corner], volume(shape), isEmpty(shape) -> has no faces
 //   mesh(shape, tolerance, angle, again) -> { pos, nor, idx, groups: [{ s: first index, c: count, f: index in faces() }] }
 //                                                again: a mesh made before may be finer than now wanted
@@ -2769,14 +2770,25 @@ const matchEdges = (shape, sigs) =>
 		},
 		pos: placeOf
 	});
+// A shape's faces with what identifies them. A flat face: its middle and its normal. A round one has no direction
+// of its own when it goes all the way round (which point is "the middle" depends on the kernel): its middle, and
+// whether it bulges (out: 1, the outside of a pin) or is hollow (-1, a hole). References from older files have no out.
+const facesOf = shape =>
+	kernel.faces(shape).map(f => {
+		const n = mul3(f.n, 1 / (Math.hypot(...f.n) || 1));
+		return f.t === 'PLANE' ? { ...f, n } : { ...f, n, out: dot3(n, sub3(kernel.facePoint(f, 0.5, 0.5), f.c)) < 0 ? -1 : 1 };
+	});
 // find stored face references on the rebuilt shape; returns its faces
-const matchFaces = (shape, sigs) =>
-	matchRefs(shape, sigs, kernel.faces(shape), {
+function matchFaces(shape, sigs) {
+	const turned = (c, s) => dot3(c.n, s.n) < 0.99 * Math.hypot(...s.n);
+	return matchRefs(shape, sigs, facesOf(shape), {
 		what: 'Face',
-		exactSc: (c, s) => dist3(c.c, s.c),
-		like: (c, s) => c.t === s.t && dot3(c.n, s.n) >= 0.99,
+		// (without out, one facing the same way comes first among those at the same place)
+		exactSc: (c, s) => dist3(c.c, s.c) + (c.out && !s.out && turned(c, s) ? 1e-9 : 0),
+		like: (c, s) => c.t === s.t && (c.t === 'PLANE' ? !turned(c, s) : !s.out || c.out === s.out),
 		pos: c => c.c
 	});
+}
 
 // centre of the circle through three points (null if they are in line)
 function circleCentre3(a, b, c) {
@@ -3039,6 +3051,182 @@ function copyFeats(bodies, f, xfs, warn) {
 	}
 	if (missed) warn.note = `${missed} cut cop${missed === 1 ? 'y' : 'ies'} removed no material`;
 }
+// ── splitting bodies ──
+// A splitter becomes a solid that fills one side of it, far enough out to pass every body to be split (reach);
+// what a body shares with that solid is its first side, the rest the second.
+const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit3 = a => mul3(a, 1 / (Math.hypot(...a) || 1));
+// closed loop of lines through points
+const loopOf = pts =>
+	pts.map((p, i) => {
+		const q = pts[(i + 1) % pts.length];
+		return { t: 'l', p, q, m: mul3(add3(p, q), 0.5) };
+	});
+// two directions square to n
+function across(n) {
+	const u = unit3(cross3(n, Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
+	return [u, cross3(n, u)];
+}
+// everything on the side of a plane that n points to
+function halfSpace(o, n, { c, d }) {
+	const z = unit3(n),
+		at = sub3(c, mul3(z, dot3(sub3(c, o), z))), // on the plane, nearest the bodies
+		[u, v] = across(z),
+		R = 2 * d,
+		pts = [[-R, -R], [R, -R], [R, R], [-R, R]].map(([x, y]) => add3(at, add3(mul3(u, x), mul3(v, y))));
+	return kernel.extrude([{ outer: loopOf(pts), holes: [] }], mul3(z, dist3(at, c) + R));
+}
+// the inside of the whole cylinder, cone, sphere or ring a round face lies on, found from points on the face
+function insideOf(face, { c, d }) {
+	const at = (u, v) => kernel.facePoint(face, u, v),
+		ring = v => circleCentre3(at(0.05, v), at(0.35, v), at(0.65, v)),
+		lost = () => new Error('This face is too small to extend — pick another splitter');
+	// turned about the line o, z: the outline as [distance from it, height along it]; arcs as { mid }
+	const turned = (o, z, outline) => {
+		const [u] = across(z),
+			pt = ([r, h]) => add3(o, add3(mul3(u, r), mul3(z, h)));
+		const segs = outline.map(([a, b, mid]) => ({ t: mid ? 'a' : 'l', p: pt(a), q: pt(b), m: pt(mid || [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]) }));
+		return kernel.revolve([{ outer: segs, holes: [] }], o, z, 360);
+	};
+	const axis = v => unit3(cross3(sub3(at(0.35, v), at(0.05, v)), sub3(at(0.65, v), at(0.05, v))));
+	if (face.t === 'CYLINDRE') {
+		const o = ring(0.5);
+		if (!o) throw lost();
+		const z = axis(0.5),
+			r = dist3(o, at(0.05, 0.5)),
+			h = dot3(sub3(c, o), z),
+			[lo, hi] = [h - 2 * d, h + 2 * d];
+		return turned(o, z, [[[0, lo], [r, lo]], [[r, lo], [r, hi]], [[r, hi], [0, hi]], [[0, hi], [0, lo]]]);
+	}
+	if (face.t === 'CONE') {
+		const [o1, o2] = [ring(0.25), ring(0.75)];
+		if (!o1 || !o2) throw lost();
+		const [r1, r2] = [dist3(o1, at(0.05, 0.25)), dist3(o2, at(0.05, 0.75))],
+			[wide, thin, R, r] = r1 > r2 ? [o1, o2, r1, r2] : [o2, o1, r2, r1],
+			z = unit3(sub3(wide, thin)),
+			k = (R - r) / dist3(wide, thin), // radius for every step along z
+			tip = sub3(thin, mul3(z, r / k)),
+			h = dist3(c, tip) + 2 * d;
+		return turned(tip, z, [[[0, 0], [k * h, h]], [[k * h, h], [0, h]], [[0, h], [0, 0]]]);
+	}
+	if (face.t === 'SPHERE') {
+		// the lines from pole to pole are great circles
+		const o = circleCentre3(at(0.3, 0.1), at(0.3, 0.5), at(0.3, 0.9));
+		if (!o) throw lost();
+		const r = dist3(o, at(0.3, 0.5));
+		return turned(o, [0, 0, 1], [[[0, -r], [0, r], [r, 0]], [[0, r], [0, -r]]]);
+	}
+	if (face.t === 'TORUS') {
+		const tube = u => circleCentre3(at(u, 0.05), at(u, 0.35), at(u, 0.65)),
+			[a, b, e] = [tube(0.05), tube(0.35), tube(0.65)],
+			o = a && b && e && circleCentre3(a, b, e);
+		if (!o) throw lost();
+		const z = unit3(cross3(sub3(b, a), sub3(e, a))),
+			R = dist3(a, o),
+			r = dist3(a, at(0.05, 0.05));
+		if (r >= R) throw new Error('A ring that runs through its own middle cannot split a body');
+		return turned(o, z, [[[R, -r], [R, r], [R + r, 0]], [[R, r], [R, -r], [R - r, 0]]]);
+	}
+	throw new Error('Free-form faces cannot be extended — split with a plane, a body or a sketch curve');
+}
+// one side of a sketch curve, cut straight through along the sketch's normal n: a closed curve's inside; an open
+// one is lengthened straight on at both ends
+function besideCurve(segs, n, { c, d }) {
+	const p = segs[0].p,
+		q = segs[segs.length - 1].q,
+		lift = -dot3(sub3(c, p), n),
+		far = 2 * d + Math.abs(lift),
+		move = v => add3(v, mul3(n, -far)),
+		solid = loop =>
+			kernel.extrude(
+				[{ outer: loop.map(s => ({ ...s, p: move(s.p), q: move(s.q), m: move(s.m), ...(s.k ? { k: s.k.map(move) } : {}) })), holes: [] }],
+				mul3(n, 2 * far)
+			);
+	if (dist3(p, q) < 1e-6) return solid(segs);
+	// directions out of the ends (of an arc: square to its radius)
+	const out = (s, end) => {
+		const [a, b] = end ? [s.q, s.p] : [s.p, s.q],
+			near = s.k?.length ? s.k[end ? s.k.length - 1 : 0] : s.m;
+		if (s.t !== 'a') return unit3(sub3(a, s.t === 'l' ? b : near));
+		const o = circleCentre3(s.p, s.m, s.q);
+		if (!o) return unit3(sub3(a, b));
+		const t = unit3(cross3(n, sub3(a, o)));
+		return dot3(t, sub3(near, a)) > 0 ? mul3(t, -1) : t;
+	};
+	const long = 2 * (d + dist3(c, p) + dist3(p, q)),
+		p1 = add3(p, mul3(out(segs[0], false), long)),
+		q1 = add3(q, mul3(out(segs[segs.length - 1], true), long));
+	// round the side away from the curve
+	const w = unit3(cross3(n, sub3(q1, p1))),
+		mid = segs[segs.length >> 1].m,
+		side = mul3(w, (dot3(sub3(mid, p1), w) > 1e-9 * long ? -1 : 1) * 2 * long),
+		ends = [q, q1, add3(q1, side), add3(p1, side), p1, p];
+	return solid([...segs, ...loopOf(ends).slice(0, -1)]);
+}
+function splitBodies(bodies, f, warn) {
+	const mine = bodies.filter(b => f.target.includes(b.id));
+	if (!mine.length) throw new Error('The body to split is missing');
+	// the middle and the size of all of them together
+	const all = mine.map(b => kernel.bounds(b.shape)),
+		lo = [0, 1, 2].map(i => Math.min(...all.map(x => x[0][i]))),
+		hi = [0, 1, 2].map(i => Math.max(...all.map(x => x[1][i]))),
+		reach = { c: mul3(add3(lo, hi), 0.5), d: dist3(lo, hi) + 1 };
+	const bodyOf = id => {
+		const b = bodies.find(x => x.id === id);
+		if (!b) throw new Error('A body to split with is missing');
+		return b;
+	};
+	const tools = f.by.map(x => {
+		if (x.k === 'plane') return { solid: halfSpace(x.o, x.n, reach) };
+		if (x.k === 'body') return { solid: copyOf(bodyOf(x.body).shape), id: x.body };
+		if (x.k === 'curve') return { solid: besideCurve(x.segs, x.n, reach) };
+		const face = matchFaces(bodyOf(x.body).shape, [x])[0];
+		return { solid: face.t === 'PLANE' ? halfSpace(face.c, face.n, reach) : insideOf(face, reach) };
+	});
+	const missed = [];
+	for (const b of mine) {
+		let parts = [b.shape],
+			cuts = 0;
+		for (const { solid, id } of tools) {
+			if (id === b.id) continue; // not by itself
+			const next = [];
+			for (const shape of parts) {
+				const v = Math.abs(volumeOf(shape)),
+					sides = [kernel.common(shape, solid), kernel.cut(shape, solid)].map(s => (isEmpty(s) || Math.abs(volumeOf(s)) < 1e-9 * v ? null : s));
+				if (sides[0] && sides[1]) {
+					cuts++;
+					next.push(...sides.filter((s, i) => f.keep === 'both' || f.keep === (i ? 'second' : 'first')).map(unify));
+				} else next.push(shape); // not reached
+			}
+			parts = next;
+		}
+		if (!cuts) {
+			missed.push(b.name);
+			continue;
+		}
+		// every separate piece is a body: the first side first, on each side the larger first (the same order in
+		// every kernel); the first keeps the body's name and id
+		const pieces = parts.flatMap(shape => {
+			const list = kernel.solids(shape).map(s => {
+				const [lo, hi] = kernel.bounds(s);
+				return { s, v: volumeOf(s), at: add3(lo, hi) };
+			});
+			const near = 1e-6 * reach.d;
+			return list
+				.sort((a, b) => (Math.abs(a.v - b.v) > 1e-6 * Math.abs(a.v) ? b.v - a.v : a.at.map((x, i) => x - b.at[i]).find(x => Math.abs(x) > near) || 0))
+				.map(x => x.s);
+		});
+		setShape(b, pieces[0]);
+		bodies.splice(
+			bodies.indexOf(b) + 1,
+			0,
+			...pieces.slice(1).map((shape, i) => ({ id: `${b.id}_${f.id}_${i + 2}`, name: `${b.name} (${i + 2})`, shape, ver: ++shapeVer }))
+		);
+	}
+	tools.forEach(t => free(t.solid));
+	if (missed.length === mine.length) throw new Error('Nothing was split: the splitter does not pass through ' + missed.join(', '));
+	if (missed.length) warn.note = 'Not split: ' + missed.join(', ');
+}
 // STEP files of the document (key → text) and their parts once read (key → { solids: [{ shape }], extra }); reading is the
 // slow step, so it is done once per file
 let stepFiles = {};
@@ -3156,6 +3344,8 @@ function applyFeature(bodies, f) {
 			targetsOf(bodies, f).forEach(b => {
 				setShape(b, unify(kernel.fuse(b.shape, kernel.mirror(b.shape, o, n))));
 			});
+	} else if (f.kind === 'split') {
+		splitBodies(bodies, f, warn);
 	} else if (f.kind === 'patternl' || f.kind === 'patternc') {
 		// the copies' moves: along two directions (an origin axis or a picked straight edge: v1, v2), or
 		// turns about an axis (an origin axis, or a picked edge's line / circle axis: o, v)
@@ -3234,7 +3424,7 @@ let meshQ = 1, // model smoothness preference: > 1 coarser, < 1 finer
 	lastMeshQ = 1; // the one the last build meshed with
 function meshBody(b, tol) {
 	const mesh = kernel.mesh(b.shape, tol, Math.min(0.6, 0.25 * meshQ), meshQ !== lastMeshQ);
-	const faces = kernel.faces(b.shape).map(({ c, n, t }) => ({ c, n, t }));
+	const faces = facesOf(b.shape).map(({ c, n, t, out }) => ({ c, n, t, out }));
 	const edges = kernel.edges(b.shape).map(e => {
 		const n = e.t === 'LINE' ? 1 : Math.round(Math.min(64, Math.max(12, 32 / meshQ))),
 			pts = [];
@@ -3284,11 +3474,12 @@ const FAIL_HINT = {
 	sweep: 'try a smaller profile or a smoother path',
 	loft: 'try sections of similar shape',
 	mirror: 'try another plane',
+	split: 'move the splitter a little, or split with something else',
 	patternl: 'try fewer copies or a larger spacing',
 	patternc: 'try fewer copies',
 	hole: 'try a smaller diameter'
 };
-const NAMES = { patternl: 'Linear pattern', patternc: 'Circular pattern' };
+const NAMES = { split: 'Split', patternl: 'Linear pattern', patternc: 'Circular pattern' };
 function featureError(f, e) {
 	const m = String((e && e.message) || e);
 	if (!kernelFailed(m)) return m.slice(0, 200);
@@ -3555,7 +3746,15 @@ async (files, sources) => {
 		loft: (loops, ruled) => replicad.loft(loops.map(makeWire), { ruled }),
 		fuse: (a, b) => a.fuse(b),
 		cut: (a, b) => a.cut(b),
-		common: (a, b) => a.intersect(b),
+		// (the same body either way round, but where faces lie on each other Open Cascade can fail one way only)
+		common(a, b) {
+			try {
+				return a.intersect(b);
+			} catch (e) {
+				if (isFatal(e)) throw e;
+				return b.intersect(a);
+			}
+		},
 		// replicad's simplify() uses Open Cascade's tightest tolerance, which misses faces left a
 		// rounding error apart (a join's two front faces): 1e-5 mm still tells real steps apart
 		unify(shape) {
@@ -3594,6 +3793,8 @@ async (files, sources) => {
 		edges,
 		faces,
 		edgePoint: (e, t) => toArray(e.e.pointAt(t)),
+		facePoint: (f, u, v) => toArray(f.f.pointOnSurface(u, v)),
+		solids: shape => [...replicad.iterTopo(shape.wrapped, 'solid')].map(s => replicad.cast(s)),
 		bounds,
 		volume,
 		isEmpty,
@@ -3716,6 +3917,8 @@ async (files, sources) => {
  *                 pl (mirror) · dir, dir2: 'x'|'y'|'z'|'edge', e1 / e2: {v} (patternl) · axis, ax: {o, v} }
  *     revolve   { sketch, pts, axis: {k: 'h'|'v'|'line', ent?}, angle, side: 'one'|'sym'|'two', angle2,
  *                 flip, op, target }
+ *     split     { target: [body ids], by: [{k: 'plane', name} | {k: 'face', ...face signature} | {k: 'body', body} |
+ *                 {k: 'curve', sk, ent}], keep: 'both'|'first'|'second' }
  *     sweep     { sketch, pts, path: {sk, ent}, op, target } · loft { profs: [{sk, p}], ruled, op, target }
  *     fillet / chamfer  { edges: [edge reference], r / d, chain: tangent chain on }
  *     shell     { faces: [face reference], t: thickness, out: grow outwards }
@@ -6966,6 +7169,7 @@ const FEAT_ICONS = {
 	shell: 'shell',
 	sweep: 'sweep',
 	loft: 'loft',
+	split: 'split',
 	mirror: 'mirror3',
 	patternl: 'patternL',
 	patternc: 'patternC',
@@ -7057,6 +7261,7 @@ const nextName = type => {
 		shell: 'Shell',
 		sweep: 'Sweep',
 		loft: 'Loft',
+		split: 'Split',
 		mirror: 'Mirror',
 		patternl: 'LinPattern',
 		patternc: 'CircPattern',
@@ -7114,6 +7319,15 @@ function entPoly(sk, e) {
 	return polyOf(cu, cu.t === 'l' ? 1 : cu.t === 's' ? 24 : 32);
 }
 // ordered world polyline of the path: the chain of connected curves through the picked one
+// a sketch curve with all that is joined to it, as segments in 3D
+function curveSegs(ref, skf, list) {
+	const { E, P } = sketchIndex(skf.data),
+		e = E.get(ref.ent);
+	if (e?.type !== 'circle' && e?.type !== 'ellipse') return pathSpec(ref, list).segs;
+	// closed by themselves: two halves
+	const pts = polyOf(curveOf(e, P), 48).map(p => toArray3(sketchToWorld(skBasis(skf), p)));
+	return [pts.slice(0, 25), pts.slice(24)].map(h => ({ t: e.type === 'circle' ? 'a' : 's', p: h[0], q: h[24], m: h[12], ...(e.type === 'circle' ? {} : { k: h.slice(1, -1) }) }));
+}
 function pathSpec(ref, list) {
 	const skf = list.find(x => x.id === ref.sk && x.type === 'sketch');
 	if (!skf) throw new Error('Path sketch missing');
@@ -7307,6 +7521,23 @@ function resolveSpec(f, list) {
 		}
 		return { kind: 'mirror', id: f.id, pl, target: f.target, ...mirrorFeats(f, list) };
 	}
+	if (f.type === 'split') {
+		if (!f.target?.length) throw new Error('Pick the bodies to split');
+		if (!f.by?.length) throw new Error('Pick what to split with');
+		const by = f.by.map(x => {
+			if (x.k === 'curve') {
+				const skf = list.find(y => y.id === x.sk && y.type === 'sketch');
+				if (!skf) throw new Error('The sketch to split with is missing');
+				planeOk(skf, list);
+				return { k: 'curve', segs: curveSegs(x, skf, list), n: toArray3(skBasis(skf).n) };
+			}
+			if (x.k !== 'plane') return x;
+			if (!PLANE_AXES[x.name] && !list.some(y => y.id === x.name && y.type === 'cplane' && !y.sup)) throw new Error('The plane to split with is missing');
+			const B = plBasis(x.name);
+			return { k: 'plane', o: toArray3(B.o), n: toArray3(B.n) };
+		});
+		return { kind: 'split', id: f.id, target: f.target, by, keep: f.keep || 'both' };
+	}
 	if (f.type === 'patternl') {
 		const n1 = Math.round(+f.n1),
 			n2 = Math.round(+f.n2);
@@ -7482,7 +7713,7 @@ function makeSpecs() {
 	// features whose editing needs the bodies as they were before them: picking references,
 	// or an extrude measuring "up to next" / "through all" (which must not measure itself)
 	const wantsPick = f =>
-		['fillet', 'chamfer', 'shell', 'mirror', 'hole'].includes(f.type) ||
+		['fillet', 'chamfer', 'shell', 'mirror', 'hole', 'split'].includes(f.type) ||
 		(f.type === 'extrude' && (['next', 'all', 'allb', 'vertex'].includes(f.side) || f.faces?.length > 0));
 	for (const f of list) {
 		if (f.sup) continue;
@@ -7648,7 +7879,7 @@ function moveSelection(from, to) {
 			y =>
 				x &&
 				x.t === y.t &&
-				(it.k === 'edge' ? sameEdge(x, y, tol) : sigNear(x.c, y.c, tol) && sigNear(x.n, y.n, 0.1))
+				(it.k === 'edge' ? sameEdge(x, y, tol) : sameFace(x, y, tol))
 		);
 		return i < 0 ? null : { ...it, [key]: i };
 	};
@@ -10629,6 +10860,7 @@ const ICONS = {
 	sweep: '<ellipse cx="6" cy="17" rx="2.6" ry="3.6"/><path d="M8.6 17C14 17 15 6 20.5 6"/><path d="M17.5 3.5l3 2.5-3 2.5"/>',
 	loft: '<ellipse cx="12" cy="18" rx="8.5" ry="2.8"/><path d="M8 5.5h8"/><path d="M3.5 18L8 5.5M20.5 18L16 5.5"/>',
 	cplane: '<path d="M3.5 19l4-4h13l-4 4z" stroke-dasharray="2 2.4"/><path d="M3.5 9.5l4-4h13l-4 4z"/><path d="M12 16V11M10 13l2-2 2 2"/>',
+	split: '<path d="M3.5 8h6v12h-6z"/><path d="M14.5 4h6v12h-6z"/><path d="M12 2.5v19" stroke-dasharray="2 2.4"/>',
 	mirror3: '<path d="M12 3v18" stroke-dasharray="2 2.4"/><path d="M9.5 6.5L3.5 9.5v9l6-3z"/><path d="M14.5 6.5l6 3v9l-6-3z"/>',
 	hole: '<path d="M3.5 11L12 6.5l8.5 4.5L12 15.5z"/><path d="M3.5 11v3.5L12 19l8.5-4.5V11"/><ellipse cx="12" cy="11" rx="3.4" ry="1.8"/><path d="M8.6 11v2.6M15.4 11v2.6"/>',
 	// model tree
@@ -13919,10 +14151,10 @@ function featureTool(def) {
 				},
 				act(a, el) {
 					if (a === 'rm') {
-						this.remove(+el.dataset.i);
+						this.remove(+el.dataset.i, el);
 						featChanged(this);
 					} else if (a === 'ok') this.ok();
-					else this.onAct?.(a);
+					else this.onAct?.(a, el);
 				}
 			},
 			def
@@ -14241,7 +14473,7 @@ profileTool({
 			if (!fc) return;
 			if (fc.t !== 'PLANE') return hint('Only flat faces can be extruded');
 			f.faces ||= [];
-			const i = f.faces.findIndex(x => x.body === it.body && sigNear(x.c, fc.c));
+			const i = f.faces.findIndex(x => x.body === it.body && sameFace(x, fc));
 			i >= 0 ? f.faces.splice(i, 1) : f.faces.push(faceSigOf(b, it.fi));
 			this.joinOwn(f);
 			return;
@@ -14473,7 +14705,7 @@ profileTool({
 			if (!fc) return;
 			if (fc.t !== 'PLANE') return hint('Only flat faces can be revolved');
 			f.faces ||= [];
-			const i = f.faces.findIndex(x => x.body === it.body && sigNear(x.c, fc.c));
+			const i = f.faces.findIndex(x => x.body === it.body && sameFace(x, fc));
 			i >= 0 ? f.faces.splice(i, 1) : f.faces.push(faceSigOf(b, it.fi));
 			return;
 		}
@@ -14647,10 +14879,13 @@ function edgeSigOf(it, pick) {
 // stored reference to a body face
 function faceSigOf(b, fi) {
 	const fc = b?.data.faces[fi];
-	return fc ? { body: b.id, c: fc.c, n: fc.n, t: fc.t, box: bodyBox(b) } : null;
+	return fc ? { body: b.id, c: fc.c, n: fc.n, t: fc.t, ...(fc.out ? { out: fc.out } : {}), box: bodyBox(b) } : null;
 }
 // are two stored points the same?
 const sigNear = (p, q, tol = 1e-5) => p.every((x, i) => Math.abs(x - q[i]) < tol);
+// the same face? (round ones by the way they bulge, not by a direction: see facesOf in the worker)
+const sameFace = (x, y, tol) =>
+	x.t === y.t && sigNear(x.c, y.c, tol) && (x.t === 'PLANE' ? sigNear(x.n, y.n, 0.1) : !x.out || !y.out || x.out === y.out);
 // the same edge? (kernels may start a full circle at different points: that one goes by centre and radius)
 function sameEdge(x, y, tol) {
 	const near = (p, q) => sigNear(p, q, tol),
@@ -14860,7 +15095,7 @@ edgeTool({
 // highlight for a stored face reference, found again on the pick bodies (null if it is not there)
 function faceHi(sg) {
 	const b = app.built.pick && bodyById(sg.body, true),
-		fi = b ? b.data.faces.findIndex(x => sigNear(x.c, sg.c)) : -1;
+		fi = b ? b.data.faces.findIndex(x => sameFace(x, sg)) : -1;
 	return fi >= 0 ? [{ k: 'face', body: sg.body, fi, src: 'pick' }, COLORS.sel] : null;
 }
 const facePicking = {
@@ -14889,7 +15124,7 @@ const facePicking = {
 			fc = b?.data.faces[it.fi];
 		if (!fc) return;
 		if (this.f.faces.length && this.f.faces[0].body !== it.body) this.f.faces = [];
-		const i = this.f.faces.findIndex(x => sigNear(x.c, fc.c));
+		const i = this.f.faces.findIndex(x => sameFace(x, fc));
 		i >= 0 ? this.f.faces.splice(i, 1) : this.f.faces.push(faceSigOf(b, it.fi));
 	},
 	remove(i) {
@@ -15370,6 +15605,132 @@ featureTool({
 						? 'Each picked feature is copied about the plane and joins or cuts as it did.'
 						: 'Each picked body is joined with its mirror image.'
 				)
+		);
+	}
+});
+
+// split bodies: two selections, as in Mirror: the bodies, and what to split them with (any number of planes, faces,
+// bodies and sketch curves, one after the other). Picks are made on the bodies as they were before the split.
+featureTool({
+	name: 'split',
+	label: 'Split',
+	icon: ICONS.split,
+	key: 'x',
+	hintText: 'Split body: pick the bodies, then click the Split with box and pick planes, faces, bodies or sketch curves',
+	fields: { keep: 'str' },
+	make() {
+		return { id: newFeatureId(), type: 'split', name: nextName('split'), target: [], by: [], keep: 'both' };
+	},
+	// which box clicks fill: 'obj' (bodies) or 'by' (splitters), and whether a click on a body then takes the
+	// face under it or the whole body
+	box: 'obj',
+	whole: false,
+	prefill(f) {
+		this.box = 'obj';
+		this.whole = false;
+		for (const it of app.sel) {
+			if (it.k === 'plane') f.by.push({ k: 'plane', name: it.plane });
+			else if (it.k === 'skent') f.by.push({ k: 'curve', sk: it.sk, ent: it.ent });
+			else if (it.body && !f.target.includes(it.body)) f.target.push(it.body);
+		}
+		if (!f.target.length && app.built.bodies.length === 1) f.target.push(app.built.bodies[0].id);
+		if (f.target.length) this.box = 'by';
+	},
+	treePick(it) {
+		if (it.k === 'plane') this.onPick(it, 'by');
+		// a piece made by this split stands for the body it came from
+		else if (it.k === 'body') this.onPick({ ...it, body: it.body.split('_' + this.f.id)[0] }, this.box, true);
+		else return false;
+		return true;
+	},
+	pick() {
+		const by = this.box === 'by',
+			faces = by && !this.whole;
+		return pickModel({
+			pick: true,
+			filters: { vertex: false, edge: false, face: faces, body: !faces },
+			planes: faces,
+			sketch: faces
+		});
+	},
+	onPick(it, box = this.box, whole = this.whole) {
+		const f = this.f;
+		if (box === 'obj') {
+			if (!it.body) return;
+			const i = f.target.indexOf(it.body);
+			if (i >= 0) f.target.splice(i, 1);
+			else f.target.push(it.body);
+			return;
+		}
+		let x = null;
+		if (it.k === 'plane') x = { k: 'plane', name: it.plane };
+		else if (it.k === 'skent') x = { k: 'curve', sk: it.sk, ent: it.ent };
+		else if (it.body && (whole || it.k === 'body')) x = { k: 'body', body: it.body };
+		else if (it.k === 'face') x = { k: 'face', ...faceSigOf(bodyById(it.body, true), it.fi) };
+		if (!x) return;
+		if (x.k === 'body' && f.target.length === 1 && f.target[0] === x.body) return hint('A body cannot split itself: pick another body');
+		// picked again: out
+		const same = y =>
+			y.k === x.k && (x.k === 'face' ? y.body === x.body && sameFace(y, x) : ['name', 'body', 'sk', 'ent'].every(k => y[k] === x[k]));
+		const i = f.by.findIndex(same);
+		if (i >= 0) f.by.splice(i, 1);
+		else f.by.push(x);
+	},
+	onAct(a) {
+		if (a === 'box-obj' || a === 'box-by') {
+			this.box = a.slice(4);
+			hint(this.box === 'by' ? 'Pick planes, faces, bodies or sketch curves to split with' : 'Click the bodies to split, in the view or the model tree');
+		} else if (a === 'by-face' || a === 'by-body') {
+			this.whole = a === 'by-body';
+			this.box = 'by';
+		} else return;
+		this.renderPanel();
+		refreshHi();
+	},
+	remove(i, el) {
+		this.f[el.closest('[data-a="box-by"]') ? 'by' : 'target'].splice(i, 1);
+	},
+	extraHi() {
+		const f = this.f;
+		if (!f) return [];
+		const out = [];
+		// (whole bodies are shown only while they are being picked: the split itself should stay in sight)
+		if (this.box === 'obj') f.target.forEach(id => out.push([{ k: 'body', body: id, src: 'pick' }, COLORS.sel]));
+		for (const x of f.by) {
+			if (x.k === 'face') {
+				const h = faceHi(x);
+				if (h) out.push(h);
+			} else if (x.k === 'curve') out.push([{ k: 'skent', sk: x.sk, ent: x.ent }, COLORS.sel]);
+			else if (x.k === 'plane') out.push([{ k: 'plane', plane: x.name }, COLORS.sel]);
+			else if (this.box === 'by' && this.whole) out.push([{ k: 'body', body: x.body, src: 'pick' }, COLORS.sel]);
+		}
+		return out;
+	},
+	validate(f) {
+		return !f.target.length ? 'Pick the bodies to split' : !f.by.length ? 'Pick what to split with' : null;
+	},
+	panel() {
+		const f = this.f;
+		if (!f) return null;
+		const nameOf = id => (bodyById(id, true) || bodyById(id))?.name || '?',
+			shape = { PLANE: 'Flat face', CYLINDRE: 'Cylinder face', CONE: 'Cone face', SPHERE: 'Sphere face', TORUS: 'Ring face' },
+			by = f.by.map(x =>
+				x.k === 'plane'
+					? (PLANE_AXES[x.name] ? 'Origin plane ' : '') + plBasis(x.name).name
+					: x.k === 'face'
+					  ? `${shape[x.t] || 'Face'} of ${nameOf(x.body)}`
+					  : x.k === 'body'
+					    ? nameOf(x.body)
+					    : 'Curve of ' + (featById(x.sk)?.name || '?')
+			);
+		const box = (k, items, ph) => `<div data-a="box-${k}">${ui.box(items, ph, this.box === k)}</div>`,
+			kind = (a, t, on) => `<button data-a="${a}" class="${on ? 'on' : ''}">${t}</button>`;
+		return this.panelOf(
+			ui.sec('Bodies', box('obj', f.target.map(nameOf), 'Click bodies (view or model tree)')) +
+				ui.sec('Split with', box('by', by, this.whole ? 'Click another body' : 'Click a plane, a face or a sketch curve')) +
+				`<div class="row"><label>Click picks</label><div class="seg opts">${kind('by-face', 'Face / plane', !this.whole)}${kind('by-body', 'Body', this.whole)}</div></div>` +
+				ui.seg('keep', 'Keep', [['both', 'Both'], ['first', 'Side 1'], ['second', 'Side 2']], f.keep || 'both') +
+				ui.note('Faces and curves are extended to pass right through. Every separate piece becomes a body.')
 		);
 	}
 });
@@ -16117,6 +16478,7 @@ const TOOLBAR = {
 		'fillet',
 		'chamfer',
 		'shell',
+		'split',
 		'|',
 		'mirror3',
 		'patternl',
@@ -17842,6 +18204,18 @@ function featureProblem(f) {
 			if (!Array.isArray(f.profs) || !f.profs.every(x => typeof x.sk === 'string' && pt2(x.p)))
 				return 'bad section picks';
 			return null;
+		case 'split':
+			if (!Array.isArray(f.target) || !f.target.every(x => typeof x === 'string')) return 'bad bodies to split';
+			return Array.isArray(f.by) &&
+				f.by.every(
+					x =>
+						(x?.k === 'plane' && typeof x.name === 'string') ||
+						(x?.k === 'body' && typeof x.body === 'string') ||
+						(x?.k === 'curve' && typeof x.sk === 'string' && typeof x.ent === 'string') ||
+						(x?.k === 'face' && typeof x.body === 'string' && xyz(x.c) && xyz(x.n))
+				)
+				? null
+				: 'bad splitter';
 		case 'mirror':
 			if (!f.pl) return 'no mirror plane';
 			if (f.pl.k === 'plane') return typeof f.pl.name === 'string' ? null : 'bad plane';
@@ -18460,7 +18834,7 @@ document.addEventListener('keydown', e => {
 		return;
 	}
 	if (['1', '2', '3', '4'].includes(k)) return setView(['vFront', 'vTop', 'vRight', 'vIso'][+k - 1]);
-	if (k === 'x') return ACTIONS.constr();
+	if (k === 'x' && app.mode === 'sketch') return ACTIONS.constr();
 	const byKey = ctx => Object.values(TOOLS).find(t => t.key === k && t.ctx === ctx);
 	const t =
 		app.mode === 'sketch'

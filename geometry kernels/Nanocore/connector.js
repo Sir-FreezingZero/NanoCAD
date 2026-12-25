@@ -38,9 +38,14 @@ nanocadKernel('Nanocore', {
                 })
             );
         };
-        // solid from profiles (each a face with its holes), fused
-        const fromRegions = (regs, make) =>
-            regs.map(r => make(k.planarFace([r.outer, ...r.holes].map(l => wire(l))))).reduce((a, b) => fuse(a, b));
+        // solid from profiles (each a face with its holes), fused. As with Open Cascade, whose references files
+        // hold, half circles become whole ones where a profile has holes or there are several
+        const fromRegions = (regs, make) => {
+            const solid = regs
+                .map(r => make(k.planarFace([r.outer, ...r.holes].map(l => wire(l)))))
+                .reduce((a, b) => fuse(a, b));
+            return regs.length > 1 || regs[0].holes.length ? k.unify(solid) : solid;
+        };
         const isEmpty = s => k.explore(s, 'face').length === 0;
         const fuse = (a, b) => k.fuse(a, b);
         const radians = a => (a * Math.PI) / 180;
@@ -133,6 +138,11 @@ nanocadKernel('Nanocore', {
                 };
             },
             edgePoint: (e, t) => pointAt(e.e, t),
+            facePoint({ f }, u, v) {
+                const [u0, u1, v0, v1] = k.faceDomain(f).uv;
+                return [...k.surfaceEval(k.faceSurface(f), u0 + (u1 - u0) * u, v0 + (v1 - v0) * v).point];
+            },
+            solids: shape => k.explore(shape, 'solid'),
             readStep(text) {
                 const shape = k.importStep(text),
                     count = s => k.explore(s, 'face').length,
