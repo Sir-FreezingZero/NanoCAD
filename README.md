@@ -27,7 +27,7 @@ How it stays light:
 
 ### What the size doesn't include
 
-The 626 KB is NanoCAD itself. Solids are built by a geometry kernel, kept in the folder `geometry kernels`: [Open Cascade](https://dev.opencascade.org) through [replicad](https://replicad.xyz), about 4.7 MB compressed (downloaded once if the folder isn't there), or [Nanocore](https://github.com/Sir-FreezingZero/nanocore), about 0.4 MB compressed. The 3D view uses [three.js](https://threejs.org), about 0.26 MB compressed. Both can be stored next to the file so NanoCAD runs fully offline (see [Running it](#running-it)). If the kernel isn't available, sketching still works.
+The 626 KB is NanoCAD itself. Solids are built by a geometry kernel, kept in the folder `geometry kernels`: [Open Cascade](https://dev.opencascade.org) through [replicad](https://replicad.xyz), about 4.7 MB compressed (downloaded once if the folder isn't there), or [Nanocore](https://github.com/Sir-FreezingZero/nanocore), about 0.4 MB compressed. The 3D view uses [three.js](https://threejs.org), about 0.26 MB compressed, kept in the folder `three.js`. With both folders next to the file NanoCAD runs fully offline (see [Running it](#running-it)). If the kernel isn't available, sketching still works.
 
 The browser tab as a whole, including OpenCascade's working memory, used about 300 MB with the flange loaded. That was measured in Chrome with the 3D view drawn in software. Most of it is the kernel and the browser itself, not NanoCAD.
 
@@ -90,16 +90,12 @@ The program folder:
 NanoCAD/
   index.html          the program
   geometry kernels/   Open Cascade and Nanocore (in this repository)
-  three.js/           the 3D library, library.js (not in this repository, see below)
+  three.js/           the 3D library, with its license
 ```
 
-**three.js** draws the 3D view. NanoCAD looks in the folder `three.js` first and gets it from the web (unpkg / jsDelivr) if it isn't there. To start without internet:
+Keep these together and NanoCAD starts without internet, also when `index.html` is opened straight from the disk.
 
-1. Open NanoCAD once with internet.
-2. Choose **Settings → Save for offline use**. This saves `library.js`.
-3. Make a folder named `three.js` next to `index.html` and put `library.js` in it.
-
-`library.js` is three.js 0.160.0 with its OrbitControls, packed as one plain script, because browsers don't load the original files for a page opened from the disk. On a web server the originals work too: `three.js/three.module.js` and `three.js/OrbitControls.js`. A folder can also be named in `<meta name="nanocad-three" content="folder/">`.
+**three.js** draws the 3D view. `three.js/library.js` is three.js 0.160.0 with its OrbitControls, unchanged but packed as one plain script, because browsers don't load the original files for a page opened from the disk. Without the folder, NanoCAD gets three.js from the web (unpkg / jsDelivr), and **Settings → Save for offline use** makes the file again. On a web server the original files work too: `three.js/three.module.js` and `three.js/OrbitControls.js`. A folder can also be named in `<meta name="nanocad-three" content="folder/">`.
 
 **Open Cascade** comes from `geometry kernels`. Without that folder it is looked for in a folder named in `<meta name="nanocad-kernel" content="folder/">`, then in `kernel/` on the same web server (`replicad_single.js`, `replicad_single.wasm`, `replicad.js`), then on the web.
 
