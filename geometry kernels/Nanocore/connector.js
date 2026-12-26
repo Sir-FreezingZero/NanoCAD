@@ -70,17 +70,23 @@ nanocadKernel('Nanocore', {
         const usedFaces = shape =>
             k.kind(shape) === 'face' ? [shape] : k.children(shape).flatMap(usedFaces);
         const plain = f => (k.isReversed(f) ? k.reversed(f) : f);
-        const faces = shape =>
-            usedFaces(shape).map(f => {
-                const [u0, u1, v0, v1] = k.faceDomain(f).uv;
-                const n = k.surfaceEval(k.faceSurface(f), (u0 + u1) / 2, (v0 + v1) / 2).normal;
-                return {
-                    c: [...k.massProperties(f).areaCenter],
-                    n: [...n].map(x => (k.isReversed(f) ? -x : x)),
-                    t: SURFACES[k.faceType(f)],
-                    f
-                };
-            });
+        // what was worked out for a shape, by its number: a feature leaves most of a body's faces as they are,
+        // so only the new ones cost anything (forgotten when tidy() gives the shapes new numbers)
+        const known = { face: new Map(), volume: new Map() };
+        const remember = (map, s, make) => {
+            if (!map.has(s)) map.set(s, make());
+            return map.get(s);
+        };
+        const describeFace = (f, shape) => {
+            const [u0, u1, v0, v1] = k.faceDomain(f).uv;
+            const n = k.surfaceEval(k.faceSurface(f), (u0 + u1) / 2, (v0 + v1) / 2).normal;
+            return {
+                c: [...k.massProperties(f, shape).areaCenter],
+                n: [...n].map(x => (k.isReversed(f) ? -x : x)),
+                t: SURFACES[k.faceType(f)]
+            };
+        };
+        const faces = shape => usedFaces(shape).map(f => ({ ...remember(known.face, f, () => describeFace(f, shape)), f, body: shape }));
         // a body can be several solids: change those that hold the picked edges / faces, keep the rest
         const perSolid = (shape, kind, picked, change) => {
             const solids = k.explore(shape, 'solid').map(s => {
@@ -98,7 +104,8 @@ nanocadKernel('Nanocore', {
             extrude: (regs, v) => fromRegions(regs, face => k.extrude(face, v)),
             revolve: (regs, o, d, angle) =>
                 fromRegions(regs, face => k.revolve(face, o, d, radians(angle))),
-            extrudeFace: ({ f }, v, shift) => k.extrude(shift ? k.translate(f, shift) : f, v),
+            // (told which body the face is of, the kernel makes walls that run along the body's own on their surfaces)
+            extrudeFace: ({ f, body }, v, shift) => (shift ? k.extrude(k.translate(f, shift), v) : k.extrude(f, v, body)),
             revolveFace: ({ f }, o, d, angle) => k.revolve(f, o, d, radians(angle)),
             sweep(loops, pts, segs) {
                 const spine = wire(segs, true);
@@ -123,7 +130,7 @@ nanocadKernel('Nanocore', {
             edges,
             faces,
             isEmpty,
-            volume: s => k.massProperties(s).volume,
+            volume: s => remember(known.volume, s, () => k.massProperties(s).volume),
             mass(s) {
                 const p = k.massProperties(s);
                 return { vol: p.volume, area: p.area, com: [...p.center] };
@@ -184,6 +191,7 @@ nanocadKernel('Nanocore', {
                     kept = k.compact(old),
                     now = new Map(old.map((s, i) => [s, kept[i]]));
                 holders.forEach(h => (h.shape = now.get(h.shape)));
+                Object.values(known).forEach(map => map.clear());
                 limit = Math.max(128e6, 3 * k.memory().used);
             }
         };
