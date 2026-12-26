@@ -2578,7 +2578,8 @@ body {
 //   fuse(a, b), cut(a, b), common(a, b)
 //   unify(shape)                                 faces and edges that continue each other become one; takes shape over
 //   fillet(shape, edges, r), chamfer(shape, edges, d), shell(shape, faces, t)
-//   deleteFaces(shape, faces)                    the faces around them close the gap; throws if they cannot
+//   deleteFaces(shape, faces)                    the faces around them close the gap; throws if they cannot (left out:
+//                                                the kernel cannot do it)
 //   move(shape, vector), turn(shape, angle, origin, direction), mirror(shape, origin, normal)   new shapes
 //   compound(shapes)
 //   edges(shape) -> [{ a: start, b: end, m: middle, t: kind ('LINE', 'CIRCLE', ...) }]
@@ -3607,6 +3608,7 @@ function applyFeature(bodies, f) {
 		if (isEmpty(res)) throw new Error(shellMsg(10033840));
 		setShape(b, res);
 	} else if (f.kind === 'delface') {
+		if (!kernel.deleteFaces) throw new Error('This kernel has no Delete Face — use Nanocore');
 		if (!f.faces.length) throw new Error('No faces selected');
 		const b = bodies.find(x => x.id === f.faces[0].body);
 		if (!b) throw new Error('Body missing');
@@ -4087,11 +4089,7 @@ async (files, sources) => {
 				shape
 			),
 			pick = e => at(e.pointAt(0.5));
-		try {
-			return shape[kind](e => (pick(e) ? r : null));
-		} catch {
-			return shape[kind](r, ef => ef.when(({ element }) => pick(element))); // finder filters receive { element, normal }
-		}
+		return shape[kind](e => (pick(e) ? r : null));
 	};
 	// a face's area over half its outline: about its width where it is a sliver (Open Cascade makes slits of no width
 	// when it reads some files; they have no triangles, and none are missing)
@@ -4104,43 +4102,20 @@ async (files, sources) => {
 		}
 	}
 	// ── reading STEP files ──
-	// The file's contents as one shape (null: nothing in it), and the text it was read from. Open Cascade refuses a whole
-	// file for some harmless things that programs do write: exponents with a small e, and leftover edge uses that nothing
-	// refers to. The first are always put right, the second taken out if the file is refused. If its solids cannot be made as
-	// they stand, their faces are read one by one (and sewn together again in readStep).
+	// The file's contents as one shape, or null.
 	function stepShape(text) {
-		if (/\d\.?\d*e[-+]?\d/.test(text)) text = text.replace(/'(?:[^']|'')*'|(\d\.?\d*)e(?=[-+]?\d)/g, (all, n) => (n ? n + 'E' : all));
-		for (const as of [t => t, withoutLeftovers, t => solidsAsFaces(withoutLeftovers(t))]) {
-			const now = as(text),
-				reader = new OC.STEPControl_Reader_1(),
-				progress = new OC.Message_ProgressRange_1();
-			try {
-				OC.FS.writeFile('/in.step', now);
-				reader.ReadFile('/in.step');
-				reader.TransferRoots(progress);
-				const one = reader.OneShape();
-				if (!one.IsNull()) return { shape: replicad.cast(one), text: now };
-			} catch (e) {
-				if (isFatal(e)) throw e;
-			} finally {
-				OC.FS.unlink('/in.step');
-				reader.delete();
-				progress.delete();
-			}
-		}
-		return { shape: null, text };
-	}
-	const solidsAsFaces = text =>
-		text
-			.replace(/MANIFOLD_SOLID_BREP\s*\(\s*('(?:[^']|'')*')\s*,\s*(#\d+)\s*\)/g, 'SHELL_BASED_SURFACE_MODEL($1,($2))')
-			.replace(/ADVANCED_BREP_SHAPE_REPRESENTATION/g, 'MANIFOLD_SURFACE_SHAPE_REPRESENTATION')
-			.replace(/CLOSED_SHELL/g, 'OPEN_SHELL');
-	function withoutLeftovers(text) {
-		for (;;) {
-			const used = new Set([...text.matchAll(/=[^;]*;/g)].flatMap(m => m[0].match(/#\d+/g) || [])),
-				left = text.replace(/(#\d+)\s*=\s*ORIENTED_EDGE\s*\([^;]*;/g, (all, id) => (used.has(id) ? all : ''));
-			if (left === text) return text;
-			text = left;
+		const reader = new OC.STEPControl_Reader_1(),
+			progress = new OC.Message_ProgressRange_1();
+		try {
+			OC.FS.writeFile('/in.step', text);
+			reader.ReadFile('/in.step');
+			reader.TransferRoots(progress);
+			const one = reader.OneShape();
+			return one.IsNull() ? null : replicad.cast(one);
+		} finally {
+			OC.FS.unlink('/in.step');
+			reader.delete();
+			progress.delete();
 		}
 	}
 	// shapes as one, leaving them as they are (replicad's makeCompound takes them over)
@@ -4151,120 +4126,6 @@ async (files, sources) => {
 		shapes.forEach(s => builder.Add(all, s.wrapped));
 		builder.delete();
 		return replicad.cast(all);
-	}
-	// faces without those that lie exactly on another of them, or on one of these others: some files hold a face twice
-	function onlyOnce(faces, others = []) {
-		const seen = [];
-		const again = f => {
-			const me = outlineOf(f),
-				twin = seen.some(o => sameOutline(o, me));
-			if (!twin) seen.push(me);
-			return twin;
-		};
-		if (faces.length) others.forEach(again);
-		return faces.filter(f => !again(f));
-	}
-	// a face's kind, box and edge middles (worked out when asked for): two faces with the same lie on each other
-	function outlineOf(f) {
-		const b = bounds(f);
-		let middles = null;
-		return { t: f.geomType, b, tol: 1e-6 * dist3(...b) + 1e-7, middles: () => (middles ||= f.edges.map(e => toArray(e.pointAt(0.5)))) };
-	}
-	// is that outline on this face, or on part of it?
-	function liesOn(o, f) {
-		if (o.t !== f.geomType) return false;
-		const [lo, hi] = bounds(f),
-			tol = 10 * o.tol,
-			about = dist3(lo, hi) / 10; // (boxes of faces already drawn are by their triangles)
-		return (
-			[0, 1, 2].every(k => lo[k] < o.b[0][k] + about && o.b[1][k] < hi[k] + about) &&
-			o.middles().every(m => replicad.measureDistanceBetween(f, replicad.makeVertex(m)) < tol)
-		);
-	}
-	const sameOutline = (o, p) =>
-		o.t === p.t &&
-		[0, 1].every(i => dist3(o.b[i], p.b[i]) < p.tol) &&
-		o.middles().length === p.middles().length &&
-		p.middles().every(m => o.middles().some(q => dist3(m, q) < 10 * p.tol));
-	// Faces joined where their edges meet, with a growing tolerance until they close: { closed: [solid], rest: what does
-	// not close, as one shape, or null }
-	function sewn(faces) {
-		const box = together(faces).boundingBox.bounds,
-			most = Math.min(0.05, dist3(...box) / 2000);
-		let best = null;
-		for (const tol of [1e-5, 1e-4, 1e-3, 1e-2, 0.05]) {
-			if (best && tol > most) break;
-			const sew = new OC.BRepBuilderAPI_Sewing(tol, true, true, true, false),
-				progress = new OC.Message_ProgressRange_1();
-			let whole = null;
-			try {
-				faces.forEach(f => sew.Add(f.wrapped));
-				sew.Perform(progress);
-				whole = replicad.cast(sew.SewedShape());
-			} catch (e) {
-				if (isFatal(e)) throw e;
-			}
-			sew.delete();
-			progress.delete();
-			if (!whole) continue;
-			const shells = [...replicad.iterTopo(whole.wrapped, 'shell')].map(s => replicad.cast(s)),
-				full = shells.filter(s => OC.BRep_Tool.IsClosed_1(s.wrapped)),
-				inFull = new Set(full.flatMap(s => s.faces.map(f => f.hashCode))),
-				rest = whole.faces.filter(f => !inFull.has(f.hashCode));
-			if (!best || rest.length < best.rest.length) best = { full, rest };
-			if (!rest.length) break;
-		}
-		if (!best) return { closed: [], rest: together(faces) };
-		const closed = [];
-		for (const shell of best.full) {
-			try {
-				const make = new OC.BRepBuilderAPI_MakeSolid_3(OC.TopoDS.Shell_1(shell.wrapped)),
-					solid = make.Solid();
-				make.delete();
-				OC.BRepLib.OrientClosedSolid(solid);
-				closed.push(replicad.cast(solid));
-			} catch (e) {
-				if (isFatal(e)) throw e;
-				best.rest.push(...shell.faces); // closed, but round nothing
-			}
-		}
-		return { closed: withVoids(closed), rest: best.rest.length ? together(best.rest) : null };
-	}
-	// closed shells wholly inside another are its hollows
-	function withVoids(solids) {
-		const list = solids.map(s => ({ s, v: Math.abs(volume(s)) })).sort((a, b) => b.v - a.v),
-			out = [];
-		for (const { s } of list) {
-			const i = out.findIndex(o => isInside(s, o));
-			if (i < 0) out.push(s);
-			else out[i] = out[i].cut(s);
-		}
-		return out;
-	}
-	// for solids that do not cross: all of one is in the other, or none of it
-	function isInside(s, host) {
-		const [a, b] = [bounds(s), bounds(host)];
-		if (![0, 1, 2].every(k => b[0][k] < a[0][k] && a[1][k] < b[1][k])) return false;
-		try {
-			return Math.abs(volume(host.intersect(s))) > Math.abs(volume(s)) / 2;
-		} catch (e) {
-			if (isFatal(e)) throw e;
-			return false;
-		}
-	}
-	// Open Cascade can read one solid of a file that has a hollow as two, one inside the other. They come one after the
-	// other, and only where there are more solids than the file has.
-	function hollowsBack(solids, told) {
-		let extra = new Set(solids.map(partOf)).size - told;
-		const out = [];
-		for (const s of solids) {
-			const before = out[out.length - 1];
-			if (extra > 0 && before && isInside(s, before)) {
-				out[out.length - 1] = before.cut(s);
-				extra--;
-			} else out.push(s);
-		}
-		return out;
 	}
 	// the same number for one part wherever it is placed
 	function partOf(shape) {
@@ -4292,158 +4153,6 @@ async (files, sources) => {
 		} catch {}
 		return shape;
 	}
-	// ── deleting faces ──
-	// A solid without some of its faces, closed by the faces around them (this build of Open Cascade leaves its own
-	// tool for that out). The surfaces of the faces around go on into the gap; together with the solid they cut a box
-	// about the gap into cells. Beside each deleted face either the empty cell is filled (a hole, a pocket, a rounded
-	// edge) or the full one emptied (a boss), so that the face lies between equals and is gone. Cells that reach the
-	// sides of the box are not closed by the faces around. The least change that does it is taken, and the cells that are
-	// then full are the new solid.
-	function deleteFaces(shape, gone) {
-		const solids = [...replicad.iterTopo(shape.wrapped, 'solid')].map(s => {
-			const one = replicad.cast(s);
-			return one.faces.some(f => gone.some(g => g.wrapped.IsSame(f.wrapped))) ? withoutFaces(one, gone) : one;
-		});
-		return solids.length > 1 ? together(solids) : solids[0];
-	}
-	function withoutFaces(solid, gone) {
-		// (each time the solid is made anew: the faces still to go are found on it again)
-		let left = solid.faces.filter(f => gone.some(g => g.wrapped.IsSame(f.wrapped))).map(outlineOf),
-			now = solid;
-		while (left.length) {
-			const all = now.faces,
-				edgesOf = new Map(all.map(f => [f, new Set(f.edges.map(e => e.hashCode))])),
-				meet = (f, g) => [...edgesOf.get(f)].some(e => edgesOf.get(g).has(e)),
-				on = new Map(all.map(f => [f, left.filter(o => liesOn(o, f))])),
-				going = all.filter(f => on.get(f).length),
-				// deleted faces that hang together, and the faces round them
-				group = going.slice(0, 1);
-			if (!group.length) throw new Error('a face to delete has changed');
-			for (const f of group) group.push(...going.filter(g => !group.includes(g) && meet(f, g)));
-			const round = all.filter(f => !going.includes(f) && group.some(g => meet(f, g))),
-				// (first near the gap, where fewer other faces are met; filling goes before cutting away)
-				close = healed(now, group, round, together(group)),
-				far = close?.filled ? null : healed(now, group, round, now),
-				best = far?.filled ? far : close || far;
-			if (!best) throw new Error('the faces around do not close the gap');
-			left = left.filter(o => !group.some(f => on.get(f).includes(o)));
-			now = best.out;
-		}
-		return now;
-	}
-	// for one group: { out: the new solid, filled: nothing was cut away }, or null. near: what the box is about
-	function healed(solid, group, round, near) {
-		const [lo, hi] = bounds(near),
-			size = dist3(lo, hi),
-			box = replicad.makeBox(lo.map(x => x - size), hi.map(x => x + size)),
-			split = new OC.BRepAlgoAPI_BuilderAlgo_1(),
-			args = new OC.TopTools_ListOfShape_1(),
-			progress = new OC.Message_ProgressRange_1();
-		// what became of a shape in the split, as hash codes
-		const now = x => {
-			const list = split.Modified(x.wrapped),
-				out = [];
-			if (!list.Size() && !split.IsDeleted(x.wrapped)) out.push(x.hashCode);
-			for (; list.Size(); list.RemoveFirst()) out.push(list.First_1().HashCode(2147483647));
-			return out;
-		};
-		try {
-			args.Append_1(box.wrapped);
-			args.Append_1(solid.wrapped);
-			for (const f of round) {
-				// (a free-form face has no shape beyond its edge)
-				if (!['PLANE', 'CYLINDRE', 'CONE', 'SPHERE', 'TORUS'].includes(f.geomType)) continue;
-				const longer = new OC.TopoDS_Face();
-				OC.BRepLib.ExtendFace(f.wrapped, 4 * size, true, true, true, true, longer);
-				args.Append_1(longer);
-			}
-			split.SetArguments(args);
-			split.Build(progress);
-			if (split.HasErrors()) return null;
-			const sides = new Set(box.faces.flatMap(now)),
-				pieces = [...new Set(group.flatMap(now))],
-				full = new Set(now(solid)),
-				cells = [...replicad.iterTopo(split.Shape(), 'solid')].map(x => {
-					const c = replicad.cast(x),
-						faces = c.faces,
-						hashes = new Set(faces.map(f => f.hashCode));
-					return { faces, hashes, full: full.has(c.hashCode), v: Math.abs(volume(c)), open: faces.some(f => sides.has(f.hashCode)) };
-				});
-			const kept = round.map(now),
-				whole = Math.abs(volume(solid));
-			for (const change of changes(pieces, cells.filter(c => !c.open)).slice(0, 6)) {
-				const after = cells.filter(c => c.full !== change.includes(c)),
-					count = new Map();
-				// (not the whole body for the sake of a rounded edge: half of it stays, and half of the faces around)
-				if (change.reduce((sum, c) => sum + (c.full ? c.v : 0), 0) > whole / 2) continue;
-				for (const f of after.flatMap(c => c.faces)) count.set(f.hashCode, (count.get(f.hashCode) || 0) + 1);
-				if (kept.filter(list => list.some(h => count.get(h) === 1)).length < kept.length / 2) continue;
-				const closed = solidsOf(after.flatMap(c => c.faces).filter(f => count.get(f.hashCode) === 1)),
-					want = after.reduce((sum, c) => sum + c.v, 0);
-				if (!closed) continue;
-				// (without the lines where the longer faces met the others)
-				const out = unify(closed.length > 1 ? together(closed) : closed[0]);
-				if (volume(out) > whole / 2 && Math.abs(volume(out) - want) < 1e-4 * want && (valid(out) || !valid(solid)))
-					return { out, filled: change.every(c => !c.full) };
-			}
-			return null;
-		} catch (e) {
-			if (isFatal(e)) throw e;
-			return null;
-		} finally {
-			args.delete();
-			split.delete();
-			progress.delete();
-		}
-	}
-	// solids of faces that have their edges in common; null if they do not close
-	function solidsOf(faces) {
-		const at = new Map(), // edge → faces
-			left = new Set(faces),
-			builder = new OC.TopoDS_Builder(),
-			out = [];
-		const edges = new Map(faces.map(f => [f, f.edges.map(e => e.hashCode)]));
-		faces.forEach(f => edges.get(f).forEach(e => at.set(e, [...(at.get(e) || []), f])));
-		for (const first of left) {
-			const shell = new OC.TopoDS_Shell(),
-				list = [first];
-			left.delete(first);
-			builder.MakeShell(shell);
-			for (const f of list) {
-				builder.Add(shell, f.wrapped);
-				for (const g of edges.get(f).flatMap(e => at.get(e))) if (left.delete(g)) list.push(g);
-			}
-			shell.Closed_2(true);
-			if (!OC.BRep_Tool.IsClosed_1(shell)) return null;
-			const make = new OC.BRepBuilderAPI_MakeSolid_3(shell),
-				solid = make.Solid();
-			make.delete();
-			OC.BRepLib.OrientClosedSolid(solid);
-			out.push(replicad.cast(solid));
-		}
-		builder.delete();
-		return withVoids(out);
-	}
-	// The sets of cells that hold each piece exactly once: filling before emptying before both, the smallest first
-	function changes(pieces, cells) {
-		const out = [];
-		const add = (chosen, v) => {
-			if (out.length > 200) return;
-			const next = pieces.find(p => !chosen.some(c => c.hashes.has(p)));
-			if (next == null) return out.push({ chosen, v });
-			for (const c of cells)
-				if (c.hashes.has(next) && !pieces.some(p => c.hashes.has(p) && chosen.some(d => d.hashes.has(p)))) add([...chosen, c], v + c.v);
-		};
-		add([], 0);
-		const rank = ({ chosen }) => (chosen.every(c => !c.full) ? 0 : chosen.every(c => c.full) ? 1 : 2);
-		return out.sort((a, b) => rank(a) - rank(b) || a.v - b.v).map(x => x.chosen);
-	}
-	function valid(shape) {
-		const check = new OC.BRepCheck_Analyzer(shape.wrapped, true, false),
-			ok = check.IsValid_2();
-		check.delete();
-		return ok;
-	}
 	return {
 		version: from === 'local' ? 'local' : 'web',
 		from,
@@ -4463,15 +4172,7 @@ async (files, sources) => {
 		loft: (loops, ruled) => replicad.loft(loops.map(makeWire), { ruled }),
 		fuse: (a, b) => a.fuse(b),
 		cut: (a, b) => a.cut(b),
-		// (the same body either way round, but where faces lie on each other Open Cascade can fail one way only)
-		common(a, b) {
-			try {
-				return a.intersect(b);
-			} catch (e) {
-				if (isFatal(e)) throw e;
-				return b.intersect(a);
-			}
-		},
+		common: (a, b) => a.intersect(b),
 		unify,
 		fillet: blend('fillet'),
 		chamfer: blend('chamfer'),
@@ -4480,12 +4181,8 @@ async (files, sources) => {
 					fs.map(f => f.c),
 					shape
 				),
-				pick = ({ element }) => at(element.center);
-			try {
-				return shape.shell(t, ff => ff.when(pick));
-			} catch {
-				return shape.shell({ thickness: t, filter: new replicad.FaceFinder().when(pick) });
-			}
+				pick = ({ element }) => at(element.center); // (finder filters receive { element, normal })
+			return shape.shell(t, ff => ff.when(pick));
 		},
 		move: (s, v) => s.clone().translate(v),
 		turn: (s, angle, o, d) => s.clone().rotate(angle, o, d),
@@ -4561,45 +4258,21 @@ async (files, sources) => {
 			return { pos: new Float32Array(pos), nor: new Float32Array(nor), idx: new Uint32Array(idx), groups, lines };
 		},
 		readStep(text) {
-			const { shape, text: used } = stepShape(text);
+			const shape = stepShape(text);
 			if (!shape || isEmpty(shape)) return { solids: [], sheet: null, missing: 0, open: 0 };
 			const parts = (s, kind) => [...replicad.iterTopo(s.wrapped || s, kind)].map(x => replicad.cast(x)),
 				all = parts(shape, 'face'),
-				inFile = new Set([...used.matchAll(/_SHELL\s*\(\s*'(?:[^']|'')*'\s*,\s*\(([^)]*)\)/g)].flatMap(m => m[1].match(/#\d+/g) || [])).size,
-				solids = [];
-			let open = 0;
-			const given = parts(shape, 'solid'),
-				inSolids = new Set(given.flatMap(s => parts(s, 'face').map(f => f.hashCode))),
-				told = (used.match(/=\s*\w*(SOLID_BREP|BREP_WITH_VOIDS)\b/g) || []).length;
-			// solids whose faces do not meet are sewn up, if that closes them
-			for (const s of hollowsBack(given, told || Infinity)) {
-				if (parts(s, 'shell').every(x => OC.BRep_Tool.IsClosed_1(x.wrapped))) {
-					solids.push(s);
-					continue;
-				}
-				const { closed, rest } = sewn(parts(s, 'face'));
-				if (closed.length && !rest) solids.push(...closed);
-				else {
-					solids.push(s);
-					open++;
-				}
-			}
-			// faces outside any solid: those that close make solids too, the rest are surfaces
-			const loose = onlyOnce(
-				all.filter(f => !inSolids.has(f.hashCode)),
-				all.filter(f => inSolids.has(f.hashCode))
-			);
-			let sheet = null;
-			if (loose.length) {
-				const { closed, rest } = sewn(loose);
-				solids.push(...closed);
-				sheet = rest;
-				// (surfaces that the file calls a solid)
-				if (rest && !solids.length && /MANIFOLD_SOLID_BREP|BREP_WITH_VOIDS/.test(text)) open++;
-			}
-			return { solids, sheet, missing: Math.max(0, inFile - new Set(all.map(partOf)).size), open };
+				inFile = new Set([...text.matchAll(/_SHELL\s*\(\s*'(?:[^']|'')*'\s*,\s*\(([^)]*)\)/g)].flatMap(m => m[1].match(/#\d+/g) || [])).size,
+				solids = parts(shape, 'solid'),
+				inSolids = new Set(solids.flatMap(s => parts(s, 'face').map(f => f.hashCode))),
+				loose = all.filter(f => !inSolids.has(f.hashCode));
+			return {
+				solids,
+				sheet: loose.length ? together(loose) : null,
+				missing: Math.max(0, inFile - new Set(all.map(partOf)).size),
+				open: solids.filter(s => !parts(s, 'shell').every(x => OC.BRep_Tool.IsClosed_1(x.wrapped))).length
+			};
 		},
-		deleteFaces: (shape, fs) => deleteFaces(shape, fs.map(f => f.f)),
 		// Not replicad's exportSTEP: that frees the work session twice (by its handle, and again when the
 		// browser collects it), which damages Open Cascade's memory. What a handle holds, only the handle frees.
 		writeStep(bodies) {
