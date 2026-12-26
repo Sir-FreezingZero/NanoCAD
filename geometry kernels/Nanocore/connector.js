@@ -141,6 +141,7 @@ nanocadKernel('Nanocore', {
                 perSolid(shape, 'edge', es.map(e => e.e), (s, mine) => k.chamfer(s, mine, d)),
             shell: (shape, fs, t) =>
                 perSolid(shape, 'face', fs.map(f => f.f), (s, mine) => k.hollow(s, mine, t)),
+            deleteFaces: (shape, fs) => perSolid(shape, 'face', fs.map(f => f.f), (s, mine) => k.removeFaces(s, mine)),
             move: (s, v) => k.translate(s, v),
             turn: (s, angle, o, d) => k.rotate(s, o, d, radians(angle)),
             mirror: (s, o, n) => k.mirror(s, o, n),
