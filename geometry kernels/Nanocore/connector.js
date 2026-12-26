@@ -92,6 +92,32 @@ nanocadKernel('Nanocore', {
         };
 
         let limit = 128e6; // bytes in use before old shapes are dropped
+        // the faces of a shape that are in none of these solids
+        const facesBut = (shape, solids) => {
+            const theirs = new Set(solids.flatMap(s => k.explore(s, 'face')).map(plain));
+            return k.explore(shape, 'face').filter(f => !theirs.has(plain(f)));
+        };
+        // Faces joined where their edges meet, with a growing tolerance until they close: { closed: [solid], rest: what
+        // does not close, as one shape, or null }
+        const sewn = faces => {
+            const { min, max } = k.boundingBox(k.compound(faces)),
+                most = Math.min(0.05, Math.hypot(...max.map((x, i) => x - min[i])) / 2000);
+            let best = { closed: [], rest: k.compound(faces), left: Infinity };
+            for (const tolerance of [1e-5, 1e-4, 1e-3, 1e-2, 0.05]) {
+                if (tolerance > most && best.left < Infinity) break;
+                try {
+                    const whole = k.sew(faces, { tolerance }),
+                        closed = k.explore(whole, 'solid').filter(s => !k.check(s).freeEdges),
+                        left = facesBut(whole, closed);
+                    if (left.length < best.left)
+                        best = { closed, left: left.length, rest: !left.length ? null : closed.length ? k.compound(left) : whole };
+                } catch (e) {
+                    if (k.stopped) throw e;
+                }
+                if (!best.rest) break;
+            }
+            return best;
+        };
         return {
             version: k.version,
             from: 'local',
@@ -123,18 +149,28 @@ nanocadKernel('Nanocore', {
             faces,
             isEmpty,
             volume: s => k.massProperties(s).volume,
+            mass(s) {
+                const p = k.massProperties(s);
+                return { vol: p.volume, area: p.area, com: [...p.center] };
+            },
+            faceArea: ({ f }) => k.massProperties(f).area,
             bounds(shape) {
                 const b = k.boundingBox(shape);
                 return [[...b.min], [...b.max]];
             },
             mesh(shape, tol, angle) {
                 const m = k.tessellate(shape, { deflection: tol, angle });
-                const index = new Map(usedFaces(shape).map((f, i) => [plain(f), i]));
+                const index = new Map(usedFaces(shape).map((f, i) => [plain(f), i])),
+                    lineOf = new Map(m.edges.map(l => [plain(l.edge), l]));
                 return {
                     pos: m.positions,
                     nor: m.normals,
                     idx: m.indices,
-                    groups: m.faces.map(g => ({ s: g.start * 3, c: g.count * 3, f: index.get(plain(g.face)) ?? -1 }))
+                    groups: m.faces.map(g => ({ s: g.start * 3, c: g.count * 3, f: index.get(plain(g.face)) ?? -1 })),
+                    lines: edges(shape).map(({ e }) => {
+                        const l = lineOf.get(plain(e));
+                        return l?.count > 1 ? [...m.edgePoints.subarray(l.start * 3, (l.start + l.count) * 3)] : null;
+                    })
                 };
             },
             edgePoint: (e, t) => pointAt(e.e, t),
@@ -145,10 +181,27 @@ nanocadKernel('Nanocore', {
             solids: shape => k.explore(shape, 'solid'),
             readStep(text) {
                 const shape = k.importStep(text),
-                    count = s => k.explore(s, 'face').length,
-                    solids = k.explore(shape, 'solid');
-                if (!solids.length) return { solids: isEmpty(shape) ? [] : [shape], extra: false };
-                return { solids, extra: count(shape) > solids.reduce((n, s) => n + count(s), 0) };
+                    missing = k.facesLeftOut,
+                    given = k.explore(shape, 'solid'),
+                    loose = facesBut(shape, given),
+                    solids = [];
+                let open = 0;
+                // solids whose faces do not meet are sewn up, if that closes them
+                for (const s of given) {
+                    if (!k.check(s).freeEdges) {
+                        solids.push(s);
+                        continue;
+                    }
+                    const { closed, rest } = sewn(k.explore(s, 'face'));
+                    if (closed.length && !rest) solids.push(...closed);
+                    else {
+                        solids.push(s);
+                        open++;
+                    }
+                }
+                // faces outside any solid: those that close make solids too, the rest are surfaces
+                const { closed, rest } = loose.length ? sewn(loose) : { closed: [], rest: null };
+                return { solids: [...solids, ...closed], sheet: rest, missing, open };
             },
             memory: () => k.memory().used,
             writeStep(bodies) {

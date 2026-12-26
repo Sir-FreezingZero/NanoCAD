@@ -2557,9 +2557,12 @@ body {
 //                { type: 'step', id }                                      STEP export of the last build
 //                { type: 'readstep', id, key, text }                       read a STEP file, to check it
 //                { type: 'clashes', id, ids }                              where bodies of the last build overlap
+//                { type: 'mass', id, body, key, face? }                    exact volume, area and centre of a body, or
+//                                                                          the area of one of its faces
 // Messages out:  { type: 'ready' | 'fail' }                                kernel loaded or not
 //                { type: 'built', id, status: [per feature], bodies: [mesh], planes, ms, pick? }
-//                { type: 'step', id, buf } | { type: 'parts', id, n } | { type: 'clashes', id, list } | { type: 'error', id, err }
+//                { type: 'step', id, buf } | { type: 'parts', id, n } | { type: 'clashes', id, list }
+//                { type: 'mass', id, mass: { vol, area, com }, or null if that body is no more } | { type: 'error', id, err }
 // A "feature spec" is the plain description made by resolveSpec() on the page.
 //
 // connect (put in by the page) is the kernel's connector: async (files, sources) => an object with
@@ -2581,9 +2584,14 @@ body {
 //   edgePoint(edge, 0..1), facePoint(face, 0..1, 0..1) -> [x, y, z]       (on round faces the first goes round)
 //   solids(shape) -> its separate solids
 //   bounds(shape) -> [low corner, high corner], volume(shape), isEmpty(shape) -> has no faces
-//   mesh(shape, tolerance, angle, again) -> { pos, nor, idx, groups: [{ s: first index, c: count, f: index in faces() }] }
+//   mass(shape) -> { vol: volume, area, com: centre of the volume }, all exact; faceArea(face) likewise
+//   mesh(shape, tolerance, angle, again) -> { pos, nor, idx, groups: [{ s: first index, c: count, f: index in faces() }],
+//                                                lines: for each of edges() the points [x, y, z, x, ...] the faces beside it
+//                                                share along it, from a to b; none if no face has it }
 //                                                again: a mesh made before may be finer than now wanted
-//   readStep(text) -> { solids: [shape], extra: surfaces were left out }, writeStep([{ shape, name, color?: [r, g, b, alpha], 0..1 }]) -> ArrayBuffer
+//   readStep(text) -> { solids: [shape], sheet: loose surfaces, as one shape, or null, missing: number of faces that
+//                                                could not be read, open: number of solids with gaps between their faces }
+//   writeStep([{ shape, name, color?: [r, g, b, alpha], 0..1 }]) -> ArrayBuffer
 //   and, where the kernel needs it: copy(shape), free(shape), memory() -> bytes,
 //   tidy(holders) (drop all shapes but these; may replace each holder's .shape)
 // Anything that fails throws an Error; the feature then shows it and the history goes on without it.
@@ -3472,7 +3480,7 @@ function booleanBodies(bodies, f, warn) {
 		free(t.shape);
 	}
 }
-// STEP files of the document (key → text) and their parts once read (key → { solids: [{ shape }], extra }); reading is the
+// STEP files of the document (key → text) and their parts once read (key → { solids: [{ shape }], note }); reading is the
 // slow step, so it is done once per file
 let stepFiles = {};
 const stepParts = new Map();
@@ -3481,13 +3489,23 @@ const freeParts = key => {
 	stepParts.delete(key);
 };
 // solids of a STEP file, each placed as in its assembly, in mm (the kernel converts the file's units).
-// A file with only surfaces gives them as one part; extra: surfaces lying beside the solids, left out
+// Loose surfaces come as one part, after the solids. note: what is not as it should be
 function readStep(key, text) {
 	if (stepParts.has(key)) return stepParts.get(key);
 	if (!text) throw new Error('STEP data missing');
-	const { solids, extra } = kernel.readStep(text);
-	if (!solids.length) throw new Error('No solids or surfaces could be read from this STEP file');
-	const parts = { solids: solids.map(shape => ({ shape })), extra };
+	const { solids, sheet, missing, open } = kernel.readStep(text);
+	if (!solids.length && !sheet) throw new Error('No solids or surfaces could be read from this STEP file');
+	const faces = n => `${n} face${n > 1 ? 's' : ''}`,
+		note = [
+			missing && `${faces(missing)} of the file could not be read`,
+			open && `${open > 1 ? `${open} bodies are` : 'a body is'} not closed: there are gaps between faces`,
+			sheet && (solids.length ? 'loose surfaces came in as a body of their own' : 'it holds surfaces that do not close, not a solid')
+		].filter(Boolean),
+		parts = {
+			solids: [...solids, ...(sheet ? [sheet] : [])].map(shape => ({ shape })),
+			sheet: !!(sheet && solids.length),
+			note: note.length ? 'STEP file: ' + note.join('; ') : ''
+		};
 	stepParts.set(key, parts);
 	return parts;
 }
@@ -3532,16 +3550,17 @@ function applyFeature(bodies, f) {
 	} else if (f.kind === 'move') {
 		moveBodies(bodies, f, warn);
 	} else if (f.kind === 'import') {
-		const { solids, extra } = readStep(f.file, stepFiles[f.file]);
+		const { solids, sheet, note } = readStep(f.file, stepFiles[f.file]),
+			parts = solids.length - (sheet ? 1 : 0);
 		solids.forEach((x, i) =>
 			bodies.push({
 				id: 'B' + f.id + (i ? '_' + i : ''),
-				name: f.name + (solids.length > 1 ? ' ' + (i + 1) : ''),
+				name: f.name + (i === parts ? ' surfaces' : parts > 1 ? ' ' + (i + 1) : ''),
 				shape: copyOf(x.shape),
 				ver: ++shapeVer
 			})
 		);
-		if (extra) warn.note = 'The STEP file also holds loose surfaces, which were left out';
+		if (note) warn.note = note;
 	} else if (['extrude', 'revolve', 'sweep', 'loft'].includes(f.kind)) {
 		warn.note = combine(bodies, featureSolid(f, bodies), f);
 	} else if (f.kind === 'fillet' || f.kind === 'chamfer') {
@@ -3679,18 +3698,47 @@ function applyFeature(bodies, f) {
 let meshQ = 1, // model smoothness preference: > 1 coarser, < 1 finer
 	lastMeshQ = 1; // the one the last build meshed with
 function meshBody(b, tol) {
-	const mesh = kernel.mesh(b.shape, tol, Math.min(0.6, 0.25 * meshQ), meshQ !== lastMeshQ);
+	const angle = Math.min(0.6, 0.2 * meshQ),
+		{ lines, ...mesh } = kernel.mesh(b.shape, tol, angle, meshQ !== lastMeshQ);
 	const faces = facesOf(b.shape).map(({ c, n, t, out }) => ({ c, n, t, out }));
-	const edges = kernel.edges(b.shape).map(e => {
-		const n = e.t === 'LINE' ? 1 : Math.round(Math.min(64, Math.max(12, 32 / meshQ))),
-			pts = [];
-		for (let i = 0; i <= n; i++) pts.push(...kernel.edgePoint(e, i / n));
-		return { a: e.a, b: e.b, m: e.m, t: e.t, pts };
+	const done = new Set(mesh.groups.map(g => g.f)),
+		holes = faces.filter((_, i) => !done.has(i)).length;
+	if (holes) undrawn.set(b.name, holes);
+	mesh.groups = mesh.groups.filter(g => g.c);
+	const edges = kernel.edges(b.shape).map((e, i) => {
+		const line = e.t === 'LINE',
+			at = t => (line ? add3(e.a, mul3(sub3(e.b, e.a), t)) : kernel.edgePoint(e, t));
+		let pts = lines[i];
+		if (!pts) pts = line ? [...e.a, ...e.b] : curvePoints(at, tol, angle);
+		// (the ends exactly as the kernel has them: vertices are compared by place)
+		pts = [...e.a, ...pts.slice(3, -3), ...e.b];
+		// exact: two more points, for a circle's centre, and one just inside each end, for the direction there
+		return { a: e.a, b: e.b, m: e.m, t: e.t, pts, on: [at(1 / 3), at(2 / 3)], ends: [at(1e-4), at(1 - 1e-4)] };
 	});
 	return { id: b.id, name: b.name, ...mesh, faces, edges };
 }
+// points along a curve that no face is beside, close enough together: at(0..1)
+function curvePoints(at, tol, angle) {
+	const out = [at(0)];
+	// (from halves of eighths on, so that a curve that crosses its chord is not taken for straight)
+	const add = (t0, p0, t1, p1, depth) => {
+		const t = (t0 + t1) / 2,
+			p = at(t),
+			u = sub3(p, p0),
+			v = sub3(p1, p),
+			off = Math.hypot(...cross3(u, v)) / (dist3(p0, p1) || 1),
+			bend = Math.atan2(Math.hypot(...cross3(u, v)), dot3(u, v));
+		if (depth > 0 || (depth > -9 && (off > tol || bend > angle / 2))) {
+			add(t0, p0, t, p, depth - 1);
+			add(t, p, t1, p1, depth - 1);
+		} else out.push(p, p1);
+	};
+	add(0, out[0], 1, at(1), 3);
+	return out.flat();
+}
 // mesh all bodies with a tolerance suited to the model size; bodies the page already shows (have: id → key) are only named
-const undrawn = new Set(); // names of bodies the kernel could not mesh in this build: reported, not left out unsaid
+// bodies the kernel could not mesh in this build, or not all of: name → how many faces (0: none of it could be drawn)
+const undrawn = new Map();
 function outBodies(bodies, have = {}) {
 	let diag = 0;
 	bodies.forEach(b => {
@@ -3708,7 +3756,7 @@ function outBodies(bodies, have = {}) {
 			out.push({ ...meshBody(b, tol), key });
 		} catch (e) {
 			if (isFatal(e)) throw e; // the page restarts the kernel and builds again
-			undrawn.add(b.name);
+			undrawn.set(b.name, 0);
 		}
 	}
 	return out;
@@ -3883,6 +3931,16 @@ function clashes(msg) {
 	postMessage({ type: 'clashes', id: msg.id, list }, transferables(list.filter(x => x.pos)));
 }
 
+// (key: as the body was sent to the page, so that the answer is not for another state of it)
+function massOf({ id, body, key, face }) {
+	const b = finalBodies.find(b => b.id === body && key.startsWith(b.ver + '@'));
+	postMessage({
+		type: 'mass',
+		id,
+		mass: !b ? null : face == null ? kernel.mass(b.shape) : { area: kernel.faceArea(facesOf(b.shape)[face]) }
+	});
+}
+
 onmessage = async ev => {
 	const msg = ev.data;
 	try {
@@ -3896,6 +3954,7 @@ onmessage = async ev => {
 		} else if (msg.type === 'build') build(msg);
 		else if (msg.type === 'step') await exportSTEP(msg);
 		else if (msg.type === 'clashes') clashes(msg);
+		else if (msg.type === 'mass') massOf(msg);
 		else if (msg.type === 'readstep') postMessage({ type: 'parts', id: msg.id, n: readStep(msg.key, msg.text).solids.length });
 	} catch (e) {
 		postMessage({
@@ -4016,6 +4075,174 @@ async (files, sources) => {
 			return shape[kind](r, ef => ef.when(({ element }) => pick(element))); // finder filters receive { element, normal }
 		}
 	};
+	// a face's area over half its outline: about its width where it is a sliver (Open Cascade makes slits of no width
+	// when it reads some files; they have no triangles, and none are missing)
+	function widthOf(face) {
+		try {
+			return (2 * Math.abs(replicad.measureArea(face))) / face.edges.reduce((sum, e) => sum + e.length, 0);
+		} catch (e) {
+			if (isFatal(e)) throw e;
+			return Infinity;
+		}
+	}
+	// ── reading STEP files ──
+	// The file's contents as one shape (null: nothing in it), and the text it was read from. Open Cascade refuses a whole
+	// file for some harmless things that programs do write: exponents with a small e, and leftover edge uses that nothing
+	// refers to. The first are always put right, the second taken out if the file is refused. If its solids cannot be made as
+	// they stand, their faces are read one by one (and sewn together again in readStep).
+	function stepShape(text) {
+		if (/\d\.?\d*e[-+]?\d/.test(text)) text = text.replace(/'(?:[^']|'')*'|(\d\.?\d*)e(?=[-+]?\d)/g, (all, n) => (n ? n + 'E' : all));
+		for (const as of [t => t, withoutLeftovers, t => solidsAsFaces(withoutLeftovers(t))]) {
+			const now = as(text),
+				reader = new OC.STEPControl_Reader_1(),
+				progress = new OC.Message_ProgressRange_1();
+			try {
+				OC.FS.writeFile('/in.step', now);
+				reader.ReadFile('/in.step');
+				reader.TransferRoots(progress);
+				const one = reader.OneShape();
+				if (!one.IsNull()) return { shape: replicad.cast(one), text: now };
+			} catch (e) {
+				if (isFatal(e)) throw e;
+			} finally {
+				OC.FS.unlink('/in.step');
+				reader.delete();
+				progress.delete();
+			}
+		}
+		return { shape: null, text };
+	}
+	const solidsAsFaces = text =>
+		text
+			.replace(/MANIFOLD_SOLID_BREP\s*\(\s*('(?:[^']|'')*')\s*,\s*(#\d+)\s*\)/g, 'SHELL_BASED_SURFACE_MODEL($1,($2))')
+			.replace(/ADVANCED_BREP_SHAPE_REPRESENTATION/g, 'MANIFOLD_SURFACE_SHAPE_REPRESENTATION')
+			.replace(/CLOSED_SHELL/g, 'OPEN_SHELL');
+	function withoutLeftovers(text) {
+		for (;;) {
+			const used = new Set([...text.matchAll(/=[^;]*;/g)].flatMap(m => m[0].match(/#\d+/g) || [])),
+				left = text.replace(/(#\d+)\s*=\s*ORIENTED_EDGE\s*\([^;]*;/g, (all, id) => (used.has(id) ? all : ''));
+			if (left === text) return text;
+			text = left;
+		}
+	}
+	// shapes as one, leaving them as they are (replicad's makeCompound takes them over)
+	function together(shapes) {
+		const all = new OC.TopoDS_Compound(),
+			builder = new OC.TopoDS_Builder();
+		builder.MakeCompound(all);
+		shapes.forEach(s => builder.Add(all, s.wrapped));
+		builder.delete();
+		return replicad.cast(all);
+	}
+	// faces without those that lie exactly on another of them, or on one of these others: some files hold a face twice
+	function onlyOnce(faces, others = []) {
+		const seen = [];
+		const again = f => {
+			const b = bounds(f),
+				tol = 1e-6 * dist3(...b) + 1e-7,
+				middles = x => x.edges.map(e => toArray(e.pointAt(0.5))),
+				like = seen.filter(o => o.f.geomType === f.geomType && dist3(o.b[0], b[0]) < tol && dist3(o.b[1], b[1]) < tol),
+				mine = like.length && middles(f),
+				// the same kind of face, in the same box, with the same edges
+				twin = like.some(o => {
+					const its = middles(o.f);
+					return its.length === mine.length && mine.every(p => its.some(q => dist3(p, q) < 10 * tol));
+				});
+			if (!twin) seen.push({ f, b });
+			return twin;
+		};
+		if (faces.length) others.forEach(again);
+		return faces.filter(f => !again(f));
+	}
+	// Faces joined where their edges meet, with a growing tolerance until they close: { closed: [solid], rest: what does
+	// not close, as one shape, or null }
+	function sewn(faces) {
+		const box = together(faces).boundingBox.bounds,
+			most = Math.min(0.05, dist3(...box) / 2000);
+		let best = null;
+		for (const tol of [1e-5, 1e-4, 1e-3, 1e-2, 0.05]) {
+			if (best && tol > most) break;
+			const sew = new OC.BRepBuilderAPI_Sewing(tol, true, true, true, false),
+				progress = new OC.Message_ProgressRange_1();
+			let whole = null;
+			try {
+				faces.forEach(f => sew.Add(f.wrapped));
+				sew.Perform(progress);
+				whole = replicad.cast(sew.SewedShape());
+			} catch (e) {
+				if (isFatal(e)) throw e;
+			}
+			sew.delete();
+			progress.delete();
+			if (!whole) continue;
+			const shells = [...replicad.iterTopo(whole.wrapped, 'shell')].map(s => replicad.cast(s)),
+				full = shells.filter(s => OC.BRep_Tool.IsClosed_1(s.wrapped)),
+				inFull = new Set(full.flatMap(s => s.faces.map(f => f.hashCode))),
+				rest = whole.faces.filter(f => !inFull.has(f.hashCode));
+			if (!best || rest.length < best.rest.length) best = { full, rest };
+			if (!rest.length) break;
+		}
+		if (!best) return { closed: [], rest: together(faces) };
+		const closed = [];
+		for (const shell of best.full) {
+			try {
+				const make = new OC.BRepBuilderAPI_MakeSolid_3(OC.TopoDS.Shell_1(shell.wrapped)),
+					solid = make.Solid();
+				make.delete();
+				OC.BRepLib.OrientClosedSolid(solid);
+				closed.push(replicad.cast(solid));
+			} catch (e) {
+				if (isFatal(e)) throw e;
+				best.rest.push(...shell.faces); // closed, but round nothing
+			}
+		}
+		return { closed: withVoids(closed), rest: best.rest.length ? together(best.rest) : null };
+	}
+	// closed shells wholly inside another are its hollows
+	function withVoids(solids) {
+		const list = solids.map(s => ({ s, v: Math.abs(volume(s)) })).sort((a, b) => b.v - a.v),
+			out = [];
+		for (const { s } of list) {
+			const i = out.findIndex(o => isInside(s, o));
+			if (i < 0) out.push(s);
+			else out[i] = out[i].cut(s);
+		}
+		return out;
+	}
+	// for solids that do not cross: all of one is in the other, or none of it
+	function isInside(s, host) {
+		const [a, b] = [bounds(s), bounds(host)];
+		if (![0, 1, 2].every(k => b[0][k] < a[0][k] && a[1][k] < b[1][k])) return false;
+		try {
+			return Math.abs(volume(host.intersect(s))) > Math.abs(volume(s)) / 2;
+		} catch (e) {
+			if (isFatal(e)) throw e;
+			return false;
+		}
+	}
+	// Open Cascade can read one solid of a file that has a hollow as two, one inside the other. They come one after the
+	// other, and only where there are more solids than the file has.
+	function hollowsBack(solids, told) {
+		let extra = new Set(solids.map(partOf)).size - told;
+		const out = [];
+		for (const s of solids) {
+			const before = out[out.length - 1];
+			if (extra > 0 && before && isInside(s, before)) {
+				out[out.length - 1] = before.cut(s);
+				extra--;
+			} else out.push(s);
+		}
+		return out;
+	}
+	// the same number for one part wherever it is placed
+	function partOf(shape) {
+		const home = new OC.TopLoc_Location_1(),
+			at = shape.wrapped.Located(home, false),
+			n = at.HashCode(2147483647);
+		at.delete();
+		home.delete();
+		return n;
+	}
 	return {
 		version: from === 'local' ? 'local' : 'web',
 		from,
@@ -4086,6 +4313,11 @@ async (files, sources) => {
 		solids: shape => [...replicad.iterTopo(shape.wrapped, 'solid')].map(s => replicad.cast(s)),
 		bounds,
 		volume,
+		mass(shape) {
+			const p = replicad.measureShapeVolumeProperties(shape);
+			return { vol: p.volume, area: replicad.measureArea(shape), com: [...p.centerOfMass] };
+		},
+		faceArea: ({ f }) => Math.abs(replicad.measureArea(f)),
 		isEmpty,
 		mesh(shape, tol, angle, again) {
 			// Open Cascade keeps a triangulation the shape already has (a finer one satisfies a coarser request)
@@ -4095,43 +4327,92 @@ async (files, sources) => {
 				} catch (e) {
 					console.warn('mesh clean', e);
 				}
-			const m = shape.mesh({ tolerance: tol, angularTolerance: angle });
-			// faceGroups tag triangles with the face's hash code; map it to the face's index in shape.faces
-			const fIdx = new Map(shape.faces.map((f, i) => [f.hashCode, i]));
-			let groups = m.faceGroups.map(g => ({ s: g.start, c: g.count, f: fIdx.get(g.faceId) ?? -1 }));
-			const tot = groups.reduce((s, g) => s + g.c, 0);
-			if (tot * 3 === m.triangles.length) groups = groups.map(g => ({ s: g.s * 3, c: g.c * 3, f: g.f })); // normalise to index units
-			return {
-				pos: new Float32Array(m.vertices),
-				nor: new Float32Array(m.normals),
-				idx: new Uint32Array(m.triangles),
-				groups
-			};
+			new OC.BRepMesh_IncrementalMesh_2(shape.wrapped, tol, false, angle, false).delete();
+			const pos = [],
+				nor = [],
+				idx = [],
+				groups = [],
+				lines = [],
+				edgeAt = new Map(); // hash → [index in edges(), edge]: several edges can have one hash
+			shape.edges.forEach((e, i) => {
+				const h = e.hashCode;
+				edgeAt.has(h) ? edgeAt.get(h).push([i, e]) : edgeAt.set(h, [[i, e]]);
+			});
+			shape.faces.forEach((face, f) => {
+				const part = face.triangulation();
+				if (!part?.trianglesIndexes.length) {
+					// (doing it again by itself, finer or coarser, does not help)
+					if (widthOf(face) < tol / 10) groups.push({ s: idx.length, c: 0, f });
+					return;
+				}
+				const first = pos.length / 3,
+					{ vertices, verticesNormals, trianglesIndexes } = part;
+				for (const x of vertices) pos.push(x);
+				for (const x of verticesNormals) nor.push(x);
+				groups.push({ s: idx.length, c: trianglesIndexes.length, f });
+				for (const i of trianglesIndexes) idx.push(first + i);
+				// where its triangles end along each edge
+				const at = new OC.TopLoc_Location_1(),
+					tri = OC.BRep_Tool.Triangulation(face.wrapped, at, 0);
+				for (const e of face.edges) {
+					const i = edgeAt.get(e.hashCode)?.find(([, x]) => x.wrapped.IsSame(e.wrapped))?.[0];
+					if (i == null || lines[i]) continue;
+					const poly = OC.BRep_Tool.PolygonOnTriangulation_1(e.wrapped, tri, at);
+					if (!poly.IsNull()) {
+						const nodes = poly.get().Nodes(),
+							pts = [];
+						for (let n = nodes.Lower(); n <= nodes.Upper(); n++) {
+							const v = (nodes.Value(n) - 1) * 3;
+							pts.push(vertices[v], vertices[v + 1], vertices[v + 2]);
+						}
+						lines[i] = pts;
+						nodes.delete();
+					}
+					poly.delete();
+				}
+				tri.delete();
+				at.delete();
+			});
+			return { pos: new Float32Array(pos), nor: new Float32Array(nor), idx: new Uint32Array(idx), groups, lines };
 		},
 		readStep(text) {
-			const reader = new OC.STEPControl_Reader_1(),
-				progress = new OC.Message_ProgressRange_1();
-			let shape = null;
-			try {
-				OC.FS.writeFile('/in.step', text);
-				reader.ReadFile('/in.step');
-				reader.TransferRoots(progress);
-				const one = reader.OneShape();
-				if (!one.IsNull()) shape = replicad.cast(one);
-			} catch (e) {
-				if (isFatal(e)) throw e;
-			} finally {
-				OC.FS.unlink('/in.step');
-				reader.delete();
-				progress.delete();
+			const { shape, text: used } = stepShape(text);
+			if (!shape || isEmpty(shape)) return { solids: [], sheet: null, missing: 0, open: 0 };
+			const parts = (s, kind) => [...replicad.iterTopo(s.wrapped || s, kind)].map(x => replicad.cast(x)),
+				all = parts(shape, 'face'),
+				inFile = new Set([...used.matchAll(/_SHELL\s*\(\s*'(?:[^']|'')*'\s*,\s*\(([^)]*)\)/g)].flatMap(m => m[1].match(/#\d+/g) || [])).size,
+				solids = [];
+			let open = 0;
+			const given = parts(shape, 'solid'),
+				inSolids = new Set(given.flatMap(s => parts(s, 'face').map(f => f.hashCode))),
+				told = (used.match(/=\s*\w*(SOLID_BREP|BREP_WITH_VOIDS)\b/g) || []).length;
+			// solids whose faces do not meet are sewn up, if that closes them
+			for (const s of hollowsBack(given, told || Infinity)) {
+				if (parts(s, 'shell').every(x => OC.BRep_Tool.IsClosed_1(x.wrapped))) {
+					solids.push(s);
+					continue;
+				}
+				const { closed, rest } = sewn(parts(s, 'face'));
+				if (closed.length && !rest) solids.push(...closed);
+				else {
+					solids.push(s);
+					open++;
+				}
 			}
-			if (!shape || isEmpty(shape)) return { solids: [], extra: false };
-			const count = s => [...replicad.iterTopo(s.wrapped, 'face')].length,
-				solids = [...replicad.iterTopo(shape.wrapped, 'solid')].map(s => replicad.cast(s));
-			if (!solids.length) return { solids: [shape], extra: false };
-			const extra = count(shape) > solids.reduce((n, s) => n + count(s), 0);
-			shape.delete();
-			return { solids, extra };
+			// faces outside any solid: those that close make solids too, the rest are surfaces
+			const loose = onlyOnce(
+				all.filter(f => !inSolids.has(f.hashCode)),
+				all.filter(f => inSolids.has(f.hashCode))
+			);
+			let sheet = null;
+			if (loose.length) {
+				const { closed, rest } = sewn(loose);
+				solids.push(...closed);
+				sheet = rest;
+				// (surfaces that the file calls a solid)
+				if (rest && !solids.length && /MANIFOLD_SOLID_BREP|BREP_WITH_VOIDS/.test(text)) open++;
+			}
+			return { solids, sheet, missing: Math.max(0, inFile - new Set(all.map(partOf)).size), open };
 		},
 		// Not replicad's exportSTEP: that frees the work session twice (by its handle, and again when the
 		// browser collects it), which damages Open Cascade's memory. What a handle holds, only the handle frees.
@@ -8784,10 +9065,10 @@ function onKernel(K, m) {
 		applyBuild(K, m);
 		pumpKernel(K);
 		showBusy();
-	} else if (m.type === 'step' || m.type === 'parts' || m.type === 'clashes') {
+	} else if (m.type === 'step' || m.type === 'parts' || m.type === 'clashes' || m.type === 'mass') {
 		const cb = K.cb[m.id];
 		delete K.cb[m.id];
-		cb && cb(null, m.buf || m.list || m.n);
+		cb && cb(null, m.buf || m.list || m.mass || m.n);
 	} else if (m.type === 'error') {
 		const cb = K.cb[m.id];
 		delete K.cb[m.id];
@@ -8918,7 +9199,8 @@ function makeBodyObj(b, pick) {
 		const pts = [];
 		for (let i = 0; i < e.pts.length; i += 3) pts.push(vec3(e.pts[i], e.pts[i + 1], e.pts[i + 2]));
 		for (let i = 0; i + 1 < pts.length; i++) lp.push(pts[i], pts[i + 1]);
-		return { ...e, P: pts, sph: new THREE.Sphere().setFromPoints(pts) }; // sph: quick reject when picking
+		// P: as drawn; C: three exact points of it, for a circle's centre
+		return { ...e, P: pts, C: [e.a, ...e.on].map(p => vec3(...p)), sph: new THREE.Sphere().setFromPoints(pts) }; // sph: quick reject when picking
 	});
 	const eo = new THREE.LineSegments(
 		new THREE.BufferGeometry().setFromPoints(lp),
@@ -8992,7 +9274,11 @@ function applyBuild(K, m) {
 	built.ms = m.ms;
 	applyStatus(K, m.status, K.localStatus);
 	if (m.undrawn.length)
-		hint(`${K.name} built ${m.undrawn.join(', ')} but cannot draw it: change the last step, or export it to check`);
+		hint(
+			`${K.name} built ` +
+				m.undrawn.map(([name, n]) => name + (n ? ` but cannot draw ${n} of its faces` : ' but cannot draw it')).join(', ') +
+				': change the last step, or export it to check'
+		);
 	let pch = false;
 	Object.entries(m.planes || {}).forEach(([k, v]) => {
 		if (JSON.stringify(built.planes.get(k)) !== JSON.stringify(v)) {
@@ -9394,20 +9680,8 @@ function snap3(pick) {
 				consider(P[n], 'vtx', { body: b.id, ei, k: 'b' });
 			}
 			if (app.snaps.mid && e.t === 'LINE') consider(P[0].clone().lerp(P[n], 0.5), 'mid', { body: b.id, ei, k: 'm' });
-			if (app.snaps.cen && e.t === 'CIRCLE' && n >= 3) {
-				// centre of the circle through three of the edge's points
-				const a = P[0],
-					u = P[Math.floor(n / 3)].clone().sub(a),
-					v = P[Math.floor((2 * n) / 3)].clone().sub(a),
-					w = u.clone().cross(v),
-					ww = w.lengthSq();
-				if (ww > 1e-18) {
-					const c = a
-						.clone()
-						.add(v.clone().cross(w).multiplyScalar(u.lengthSq()).add(w.clone().cross(u).multiplyScalar(v.lengthSq())).divideScalar(2 * ww));
-					consider(c, 'cen', { body: b.id, ei, k: 'c' });
-				}
-			}
+			const round = app.snaps.cen && e.t === 'CIRCLE' && circle3(e.C);
+			if (round) consider(round.c, 'cen', { body: b.id, ei, k: 'c' });
 		});
 	return best;
 }
@@ -10771,12 +11045,14 @@ function bodyRefs() {
 		b.edges.forEach((e, ei) => {
 			const P2 = e.P.map(p => worldToSketch(B, p)),
 				off = e.P.map(p => p.clone().sub(B.o).dot(B.n));
-			const planar = Math.max(...off) - Math.min(...off) < tol * 10;
-			const r = { P2, t: e.t, body: b.id, ei, planar, inPlane: planar && Math.abs(off[0]) < tol * 10 };
+			// (drawn points can be rounded to seven digits)
+			const flat = Math.max(tol * 10, 5e-7 * Math.max(...e.P[0].toArray().map(Math.abs)));
+			const planar = Math.max(...off) - Math.min(...off) < flat;
+			const r = { P2, t: e.t, body: b.id, ei, planar, inPlane: planar && Math.abs(off[0]) < flat };
 			if (e.t === 'LINE' && planar) r.mid = vmul(vadd(P2[0], P2[P2.length - 1]), 0.5);
-			if (e.t === 'CIRCLE' && planar && P2.length >= 4) {
+			if (e.t === 'CIRCLE' && planar) {
 				const n = P2.length - 1,
-					k = circ3(P2[0], P2[Math.floor(n / 3)], P2[Math.floor((2 * n) / 3)]);
+					k = circ3(...e.C.map(p => worldToSketch(B, p)));
 				if (k) {
 					r.c = k.c;
 					r.r = k.r;
@@ -14738,6 +15014,10 @@ function itemLabel(it) {
 		}[it.k] || it.k
 	);
 }
+function faceAreaRow(b, fi) {
+	const m = massOf(b, fi);
+	return ['Area', m.about + fmtQuantity(m.area, 2)];
+}
 // property rows for a picked item
 function itemProps(it) {
 	const b = it.body ? bodyById(it.body, it.src === 'pick') : null,
@@ -14748,20 +15028,18 @@ function itemProps(it) {
 	if (it.k === 'axis') rows.push(['Direction', axisLine(it.axis)?.v.toArray().map(x => +x.toFixed(4)).join(', ')]);
 	if (it.k === 'edge' && b) {
 		const e = b.edges[it.ei];
-		let L = 0;
-		for (let i = 0; i + 1 < e.P.length; i++) L += e.P[i].distanceTo(e.P[i + 1]);
-		rows.push(['Kind', (e.t || '').toLowerCase()], ['Length', fmtLen(L)]);
-		const r = e.t === 'CIRCLE' && circle3(e.P);
+		rows.push(['Kind', (e.t || '').toLowerCase()], ['Length', fmtLen(edgeLength(e))]);
+		const r = e.t === 'CIRCLE' && circle3(e.C);
 		if (r) rows.push(['Radius', fmtLen(r.r)], ['Diameter', fmtLen(2 * r.r)], ['Centre', r.c.toArray().map(fmtLen).join(', ')]);
 	}
 	if (it.k === 'face' && b) {
 		const f = b.data.faces[it.fi];
-		rows.push(['Surface', (f.t || '').toLowerCase()], ['Area', fmtQuantity(faceArea(b, it.fi), 2)]);
+		rows.push(['Surface', (f.t || '').toLowerCase()], faceAreaRow(b, it.fi));
 		if (f.t === 'PLANE') rows.push(['Normal', f.n.map(x => +x.toFixed(3)).join(', ')]);
 	}
 	if (it.k === 'body' && b) {
-		const mp = meshProps([b.data]);
-		rows.push(['Volume', fmtQuantity(mp.vol, 3)], ['Area', fmtQuantity(mp.area, 2)]);
+		const mp = massOf(b);
+		rows.push(['Volume', mp.about + fmtQuantity(mp.vol, 3)], ['Area', mp.about + fmtQuantity(mp.area, 2)]);
 	}
 	if (it.k === 'sketch') rows.push(['Name', escapeHtml(featById(it.sk)?.name || '?')]);
 	if (it.k === 'region') {
@@ -14772,6 +15050,18 @@ function itemProps(it) {
 	return rows;
 }
 // circle through the points of a circular edge (start, a third and two thirds along): centre and radius
+// a body edge's length: exact for lines and circles, else along its drawn points
+function edgeLength(e) {
+	const c = e.t === 'CIRCLE' && circle3(e.C);
+	if (c) {
+		// (the first third of it, as an angle)
+		const [u, v] = [e.C[0], e.C[1]].map(p => p.clone().sub(c.c));
+		return 3 * c.r * u.angleTo(v);
+	}
+	let L = 0;
+	for (let i = 0; i + 1 < e.P.length; i++) L += e.P[i].distanceTo(e.P[i + 1]);
+	return L;
+}
 function circle3(P) {
 	const n = P.length - 1,
 		i = Math.max(1, Math.round(n / 3)),
@@ -14789,8 +15079,38 @@ function circle3(P) {
 		.multiplyScalar(1 / (2 * ww));
 	return { c: a.clone().add(o), r: o.length() };
 }
+// Volume, area and centre of a body (or with fi, the area of that face) as they are now known: from the triangles, with
+// about: '≈ ', until the kernel's exact answer comes, which draws the panel again. One question at a time, so that a
+// rebuild need not wait for many.
+let massAsked = false;
+const massWanted = new Map(); // body data → { K: kernel, b: body, of: the faces wanted, null for the body itself }
+function massOf(b, fi = null) {
+	const known = (b.data.exact ||= new Map());
+	if (known.get(fi)) return { ...known.get(fi), about: '' };
+	if (!known.has(fi)) {
+		if (!massWanted.has(b.data)) massWanted.set(b.data, { K: app.kernel, b, of: new Set() });
+		massWanted.get(b.data).of.add(fi);
+		askMass();
+	}
+	return { ...(fi == null ? meshProps([b.data]) : { area: meshFaceArea(b, fi) }), about: '≈ ' };
+}
+async function askMass() {
+	if (massAsked) return;
+	massAsked = true;
+	for (const [data, { K, b, of }] of massWanted) {
+		massWanted.delete(data);
+		for (const face of of) {
+			data.exact.set(face, null); // asked: not again if there is no answer
+			try {
+				data.exact.set(face, await kernelCall(K, { type: 'mass', body: b.id, key: data.key || '', face }));
+			} catch {}
+		}
+		refresh('panel');
+	}
+	massAsked = false;
+}
 // area of one face from its triangles (mm²)
-function faceArea(b, fi) {
+function meshFaceArea(b, fi) {
 	const pos = b.data.pos,
 		idx = b.data.idx;
 	let a = 0;
@@ -15994,15 +16314,15 @@ function tangentChain(b, ei0) {
 		g = b.mesh.geometry;
 	if (!g.boundingBox) g.computeBoundingBox();
 	const tol = g.boundingBox.getSize(vec3()).length() * 1e-6 + 1e-7,
-		cosTol = Math.cos(THREE.MathUtils.degToRad(8)); // curved edges are sampled, so their end directions are a little off
+		cosTol = Math.cos(THREE.MathUtils.degToRad(1));
 	// each end of an edge, with the direction leaving the edge there
 	const ends = e => {
 		const P = e.P,
 			n = P.length - 1;
 		if (n < 1) return [];
 		return [
-			{ p: P[0], d: P[0].clone().sub(P[1]).normalize() },
-			{ p: P[n], d: P[n].clone().sub(P[n - 1]).normalize() }
+			{ p: P[0], d: P[0].clone().sub(vec3(...e.ends[0])).normalize() },
+			{ p: P[n], d: P[n].clone().sub(vec3(...e.ends[1])).normalize() }
 		];
 	};
 	const out = [ei0],
@@ -16813,7 +17133,7 @@ const copyFeatPick = {
 function edgeAxis(it) {
 	const e = bodyById(it.body, it.src === 'pick')?.edges[it.ei];
 	if (!e) return null;
-	const P = e.P,
+	const P = e.t === 'LINE' ? e.P : e.C,
 		n = P.length - 1;
 	if (e.t === 'LINE') return { o: toArray3(P[0]), v: toArray3(P[n].clone().sub(P[0]).normalize()), line: true };
 	const c = e.t === 'CIRCLE' && circle3(P);
@@ -18265,19 +18585,21 @@ registerTool({
 			};
 		let tv = 0,
 			ta = 0,
+			about = '',
 			h = '';
 		bs.forEach(b => {
-			const mp = meshProps([b.data]),
+			const mp = massOf(b),
 				bb = new THREE.Box3().setFromObject(b.mesh),
 				sz = bb.getSize(vec3());
 			tv += mp.vol;
 			ta += mp.area;
+			about ||= mp.about;
 			h += ui.sec(
 				escapeHtml(b.name),
 				ui.props([
-					['Volume', fmtQuantity(mp.vol, 3)],
-					['Surface', fmtQuantity(mp.area, 2)],
-					['Center', mp.com.map(x => fmtLen(x, 2)).join(', ')],
+					['Volume', mp.about + fmtQuantity(mp.vol, 3)],
+					['Surface', mp.about + fmtQuantity(mp.area, 2)],
+					['Center', mp.about + mp.com.map(x => fmtLen(x, 2)).join(', ')],
 					['Size', [sz.x, sz.y, sz.z].map(x => fmtLen(x, 2)).join(' × ')]
 				])
 			);
@@ -18287,8 +18609,8 @@ registerTool({
 				ui.sec(
 					'Total',
 					ui.props([
-						['Volume', fmtQuantity(tv, 3)],
-						['Surface', fmtQuantity(ta, 2)]
+						['Volume', about + fmtQuantity(tv, 3)],
+						['Surface', about + fmtQuantity(ta, 2)]
 					])
 				) + h;
 		return { title: 'Mass Properties', html: h, cancel: () => setTool('select') };

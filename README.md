@@ -1,6 +1,6 @@
 # NanoCAD
 
-**A full parametric 3D CAD program in a single 728 KB HTML file, built for the weakest computer you have.**
+**A full parametric 3D CAD program in a single 742 KB HTML file, built for the weakest computer you have.**
 
 NanoCAD needs no GPU, no install and no account. It does nothing while you're not using it. If a machine can open a modern browser, it can model real parts.
 
@@ -10,7 +10,7 @@ NanoCAD needs no GPU, no install and no account. It does nothing while you're no
 
 | | |
 | --- | --- |
-| **The whole program** | One file, `index.html`: **728 KB**, or **225 KB** gzipped. There's a hard cap of 1 MB. |
+| **The whole program** | One file, `index.html`: **742 KB**, or **230 KB** gzipped. There's a hard cap of 1 MB. |
 | **Install and build steps** | None. Open the file in a browser. |
 | **CPU when idle** | **About zero.** Nothing redraws until you move the mouse, press a key or the model changes. Idle for 30 seconds with a part open, it used less than a second of CPU time in total. |
 | **GPU** | **Not needed.** Every screenshot here was made on a machine with no GPU, with the 3D view drawn entirely in software. |
@@ -27,7 +27,7 @@ How it stays light:
 
 ### What the size doesn't include
 
-The 728 KB is NanoCAD itself. Solids are built by a geometry kernel, kept in the folder `geometry kernels`: [Open Cascade](https://dev.opencascade.org) through [replicad](https://replicad.xyz), about 4.7 MB compressed (downloaded once if the folder isn't there), or [Nanocore](https://github.com/Sir-FreezingZero/nanocore), about 0.4 MB compressed. The 3D view uses [three.js](https://threejs.org), about 0.26 MB compressed, kept in the folder `three.js`. With both folders next to the file NanoCAD runs fully offline (see [Running it](#running-it)). If the kernel isn't available, sketching still works.
+The 742 KB is NanoCAD itself. Solids are built by a geometry kernel, kept in the folder `geometry kernels`: [Open Cascade](https://dev.opencascade.org) through [replicad](https://replicad.xyz), about 4.7 MB compressed (downloaded once if the folder isn't there), or [Nanocore](https://github.com/Sir-FreezingZero/nanocore), about 0.4 MB compressed. The 3D view uses [three.js](https://threejs.org), about 0.26 MB compressed, kept in the folder `three.js`. With both folders next to the file NanoCAD runs fully offline (see [Running it](#running-it)). If the kernel isn't available, sketching still works.
 
 The browser tab as a whole, including OpenCascade's working memory, used about 300 MB with the flange loaded. That was measured in Chrome with the 3D view drawn in software. Most of it is the kernel and the browser itself, not NanoCAD.
 
@@ -39,7 +39,7 @@ The browser tab as a whole, including OpenCascade's working memory, used about 3
 - **Named dimensions:** give a value a name (`wall = 3`) and use it in any number field or sketch dimension (`wall * 2 + 1`). Change it once, and everything that uses it follows.
 - **Inspect:** measure, mass properties, and interference (where bodies overlap).
 - **Bodies:** right-click one for its appearance (color, opacity), to isolate it or to hide it. Colors go into STEP and 3MF files.
-- **Files:** save and open `.nano` projects, open STEP files (`.step`, `.stp`) or import them into the current model (**File → Import STEP**, or drop the file on the window), and export to STEP, STL or 3MF.
+- **Files:** save and open `.nano` projects, open STEP files (`.step`, `.stp`) or import them into the current model (**File → Import STEP**, or drop the file on the window), and export to STEP, STL or 3MF. Loose faces in a STEP file are joined where they meet; whatever could not be read, or does not close, is reported.
 - **Geometry kernels:** choose Open Cascade or Nanocore in the status bar, or show both side by side: one model, every action done in both, with build times (see [Geometry kernels](#geometry-kernels)).
 - **Themes:** dark, light, original and neon.
 
