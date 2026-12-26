@@ -2208,6 +2208,140 @@ body {
 	stroke-linejoin: round;
 }
 </style>
+<!-- the phone layout: a style sheet of its own, off unless setPhoneLayout turns it on, so nothing in it can touch the normal layout -->
+<style id="phone-css" media="not all">
+html, body { overscroll-behavior: none; }
+body { touch-action: manipulation; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
+.canvas canvas, .viewcube { touch-action: none; }
+.tree-content, .tool-body, .prefs-pane, .modal-body, .search-results, .menu-list { touch-action: pan-y; }
+.toolbar, .tl-items, .pick-bar, .prefs-nav { touch-action: pan-x; }
+.app { height: 100vh; height: 100dvh; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+
+/* buttons standing in for the Esc, Enter, Del and Shift keys */
+.qk { display: flex; flex-direction: column; gap: 2px; padding: 3px; pointer-events: auto; }
+.qk button { min-width: 44px; height: 38px; padding: 0 6px; font-size: 11px; font-weight: 600; }
+.qk button.active { background: var(--acc-lo); color: var(--accent); }
+
+/* room for fingers */
+.menu-item { min-height: 40px; font-size: 13px; }
+.menu-item kbd { display: none; }
+.tb svg { width: 17px; height: 17px; }
+.tb span { font-size: 10px; }
+.tabs { height: 32px; }
+.ti { padding-top: 8px; padding-bottom: 8px; font-size: 12px; }
+.fold-btn { padding: 4px 8px; }
+.fold-btn svg { width: 18px; height: 18px; }
+.pbtn { padding: 11px var(--g1); }
+.grip { display: none; }
+:where(input, select) { font-size: 16px; }
+.row { min-height: 40px; }
+.row > input, .row > select { height: 36px; }
+
+/* sizes for a narrow window */
+:root { --in: 6px; --fs-lbl: 11px; --fs-cap: 10px; --tree-w: clamp(88px, calc(100vw - 262px), 156px); --nav-h: 28px; }
+body { font-size: 12px; }
+.mob-hide, .appbar-sep { display: none; }
+
+/* app bar: mark, File, View, Settings, undo, redo, document name */
+.appbar { height: 40px; padding: 0 6px; gap: 0; }
+.logo { gap: 0; margin-right: 6px; font-size: 0; }
+.logo-mark { width: 24px; height: 24px; }
+.menu-btn { height: 32px; padding: 0 7px; font-size: 12px; }
+.ab-btn { align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; }
+.ab-btn svg { width: 19px; height: 19px; }
+.appbar-fill { display: none; }
+.doc-tab { flex: 1; min-width: 0; height: 28px; margin-left: 4px; gap: 5px; }
+.docname { flex: 1; width: 100%; min-width: 0; height: 100%; padding: 0 2px; font-size: 13px; text-overflow: ellipsis; }
+.appbar .dropdown { position: fixed; top: calc(40px + env(safe-area-inset-top)); right: 6px; left: 6px; max-height: 70dvh; overflow-y: auto; }
+
+/* dock: tabs on top, one scrolling row of tools below; the navigation bar gets its own strip */
+.dock { margin-bottom: 4px; }
+.tab { --tab-px: 11px; height: 100%; font-size: 11px; }
+.tb { gap: 3px; height: 34px; padding: 0 5px 0 4px; }
+.tb-sep { margin: 0 1px; }
+.tabs-filler { padding: 0 var(--g1); }
+.search { flex: 1; min-width: 0; }
+.search-input { width: 100%; height: 24px; padding: 0 8px; font-size: 12px; }
+.search-results { right: 0; width: min(320px, calc(100vw - 12px)); max-height: 50dvh; }
+.toolbar { flex-wrap: nowrap; padding: 1px; overflow-x: auto; scrollbar-width: none; }
+.toolbar::-webkit-scrollbar { display: none; }
+.tb-tools { gap: 0; flex-wrap: nowrap; }
+
+/* the view bar shares one line with the Model title (left) and the view cube (right) */
+.navbar { right: 77px; left: calc(var(--tree-w) + 4px); top: calc(100% + 12px); height: var(--nav-h); box-sizing: border-box; justify-content: center; gap: 0; padding: 0; transform: none; }
+.nb-btn { flex: 0 1 auto; justify-content: center; min-width: 0; height: calc(var(--nav-h) - 2px); padding: 0 4px; }
+.nb-btn svg { width: 15px; height: 15px; }
+.nb-btn .nb-caret { width: 7px; height: 7px; }
+.nb-dd { display: flex; flex: 0 1 auto; min-width: 0; }
+.nb-sep { margin: 0 2px; }
+.vc-btns { display: none; }
+.viewcube { width: 76px; height: 76px; }
+.hud-right { margin-right: -3px; }
+
+/* model tree: narrow, closed until opened (tap its title); open, it lies over the view bar */
+.tree, .tree.moved { position: relative; left: 0 !important; top: 0 !important; width: var(--tree-w); max-height: none !important; }
+.tree > .head { box-sizing: border-box; height: var(--nav-h); min-height: 0; padding-top: 0; padding-bottom: 0; font-size: 11px; }
+.tree .ti { --ti-ic: 8px; --ti-gap: 2px; padding: 2px 1px 2px calc(2px + var(--lvl, 0) * (var(--ti-ic) + var(--ti-gap))); font-size: 11px; }
+.tree .ti .eye { width: 14px; padding: 0; font-size: 8px; font-weight: 400; text-align: center; }
+.tree .fold-btn { padding: 0 6px; }
+.tree .fold-btn svg { width: 16px; height: 16px; }
+.tree-content { padding: 0; max-height: 38dvh; }
+
+/* tool panel: a sheet above the bottom bars */
+.tool-panel, .tool-panel.moved { position: absolute; top: auto !important; right: 0; bottom: calc(var(--hb, 0px) + var(--g2)); left: 0 !important; z-index: 5; width: auto; max-height: 44dvh !important; box-shadow: 0 -4px 16px rgba(0, 0, 0, .45); }
+.tool-panel .tool-body { min-height: 0; overflow-y: auto; }
+
+/* bottom bars scroll sideways instead of overflowing */
+.hud-bottom { align-self: stretch; }
+.pick-bar { align-self: stretch; overflow-x: auto; scrollbar-width: none; }
+.empty-hint { max-width: 92%; font-size: 12px; text-align: center; }
+.resmon { right: 0; bottom: calc(var(--hb, 0px) + var(--g2)); width: 190px; }
+
+/* snap / select bar and history: tighter top and bottom */
+.fbar, .history { padding-block: 2px; }
+.fbar button { height: 30px; padding: 0 10px; font-size: 10px; }
+.tl-ctrls > button { width: 34px; height: 26px; }
+
+/* side by side: two narrow views, their labels wrap and sit above the bottom bars */
+.pane { padding-bottom: calc(var(--hb, 0px) + var(--g2)); }
+.pane-label { max-width: calc(100% - 8px); white-space: normal; text-align: center; }
+
+.statusbar { height: 26px; }
+.status-l { flex: 1; min-width: 0; }
+#status-hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#status-coords, #status-units, #status-dof { display: none; }
+
+/* dialogs fill the screen width; preferences stack the page list over the settings */
+.modal .modal-content { --modal-w: calc(100vw - 16px); --lbl-w: 120px; max-height: calc(100dvh - 16px); }
+.prefs-body { flex-direction: column; height: calc(100dvh - 90px); }
+.prefs-nav { display: flex; flex-shrink: 0; gap: 2px; width: auto; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+.pnav, .pnav.child { width: auto; padding: 9px 12px; white-space: nowrap; }
+.pnav.parent { margin-top: 0; }
+.row > label { flex: 1; min-width: 0; }
+.row > input:not([type=checkbox]), .row > select { flex: 0 1 55%; }
+.close-btn { padding: 4px 10px; font-size: 22px; }
+</style>
+<script>
+// NanoCAD has two layouts: the normal one, and the phone layout for a touch phone held upright (a phone on its
+// side, a tablet or a computer gets the normal one). Settings can turn the phone layout off.
+// Both parts are here so that the page starts in the right layout; the rest is in PHONE LAYOUT further down.
+function phoneUpright() {
+	return matchMedia('(pointer: coarse) and (max-width: 600px) and (orientation: portrait)').matches;
+}
+function setPhoneLayout(on) {
+	document.getElementById('phone-css').media = on ? 'all' : 'not all';
+	document.querySelector('meta[name=viewport]').content =
+		'width=device-width, initial-scale=1.0' +
+		(on ? ', maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content' : '');
+}
+{
+	let allowed = true;
+	try {
+		allowed = JSON.parse(localStorage.getItem('nanocad.prefs') || '{}').phone !== false;
+	} catch {}
+	setPhoneLayout(allowed && phoneUpright());
+}
+</script>
 </head>
 <body>
 <div id="drop-zone" hidden>
@@ -2228,7 +2362,7 @@ body {
    <button class="menu-item" data-act="stl"><svg class="mi-ic" viewBox="0 0 24 24"><path d="M12 15V4 M8 8l4-4 4 4 M5 14v6h14v-6"/></svg>STL <kbd>mesh</kbd></button>
    <button class="menu-item" data-act="3mf"><svg class="mi-ic" viewBox="0 0 24 24"><path d="M12 15V4 M8 8l4-4 4 4 M5 14v6h14v-6"/></svg>3MF <kbd>3D printing</kbd></button>
   </div></div>
-  <div class="menu"><button class="menu-btn" aria-haspopup="true" aria-expanded="false">Edit</button><div class="menu-list dropdown surface" hidden>
+  <div class="menu mob-hide"><button class="menu-btn" aria-haspopup="true" aria-expanded="false">Edit</button><div class="menu-list dropdown surface" hidden>
    <button class="menu-item" data-act="undo"><svg class="mi-ic" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5 M4 9h10a5 5 0 0 1 0 10h-3"/></svg>Undo <kbd>Ctrl+Z</kbd></button>
    <button class="menu-item" data-act="redo"><svg class="mi-ic" viewBox="0 0 24 24"><path d="M15 14l5-5-5-5 M20 9H10a5 5 0 0 0 0 10h3"/></svg>Redo <kbd>Ctrl+Y</kbd></button>
   </div></div>
@@ -2258,9 +2392,9 @@ body {
   <!-- the open document, as a tab: its name (click to rename) and a dot while it has unsaved changes -->
   <div class="doc-tab"><span id="doc-dot" class="doc-dot" title="No changes"></span><input id="doc-name" class="docname" value="Untitled" title="Document name (click to rename)"></div>
   <div class="appbar-fill"></div>
-  <button id="ab-units" class="ab-units" data-act="prefs-units" title="Units (Preferences)">mm</button>
-  <button class="ab-btn" data-act="help" aria-label="Mouse &amp; Keys" title="Mouse &amp; Keys"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18z M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7 M12 17h.01"/></svg></button>
-  <button class="ab-btn" data-act="prefs" aria-label="Preferences" title="Preferences"><svg viewBox="0 0 24 24"><path d="M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M12 2v3 M12 19v3 M2 12h3 M19 12h3 M4.9 4.9 7 7 M17 17l2.1 2.1 M4.9 19.1 7 17 M17 7l2.1-2.1"/></svg></button>
+  <button id="ab-units" class="ab-units mob-hide" data-act="prefs-units" title="Units (Preferences)">mm</button>
+  <button class="ab-btn mob-hide" data-act="help" aria-label="Mouse &amp; Keys" title="Mouse &amp; Keys"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18z M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7 M12 17h.01"/></svg></button>
+  <button class="ab-btn mob-hide" data-act="prefs" aria-label="Preferences" title="Preferences"><svg viewBox="0 0 24 24"><path d="M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M12 2v3 M12 19v3 M2 12h3 M19 12h3 M4.9 4.9 7 7 M17 17l2.1 2.1 M4.9 19.1 7 17 M17 7l2.1-2.1"/></svg></button>
  </div>
  <div class="workspace">
   <div id="canvas-container" class="canvas"></div>
@@ -2424,6 +2558,7 @@ body {
 	<label>Toolbar style</label>
 	<select id="pref-tbstyle"><option value="fusion">Fusion 360</option><option value="sw">SolidWorks</option></select>
    </div>
+     <div class="row"><label>Phone layout</label><input id="pref-phone" type="checkbox" checked title="On: a phone held upright gets the phone layout; on its side it gets the normal one. Off: always the normal layout"></div>
     </section>
     <section class="pref-sec" data-pg="general/units">
      <div class="pref-hd">Units &amp; history</div>
@@ -2501,6 +2636,7 @@ body {
  <div class="modal-content wide surface">
   <div class="head"><span>Mouse &amp; Keys</span><button class="close-btn">×</button></div>
   <div class="modal-body note">
+   <div id="help-touch" hidden><b>Touch:</b> <b>one finger</b> orbit · <b>two fingers</b> zoom and pan · <b>tap</b> select / place · <b>double-tap</b> a flat face or plane to sketch on it, or a sketch / feature to edit it · <b>long-press</b> context menu · <b>Multi</b> add to the selection (as Shift). Tap a panel's title to open or close it.<br><br></div>
    <b>Left click</b> select / place · <b>Left drag</b> orbit (or drag handles, points, dimensions) ·
    <b>Right drag</b> pan · <b>Wheel</b> zoom at cursor (other CAD programs' mouse buttons: Preferences) · <b>Right click</b> context menu ·
    <b>Shift+drag</b> box select · <b>Shift+click</b> add to selection ·
@@ -6830,7 +6966,8 @@ const app = {
 	dp: undefined, // decimal places shown for lengths; undefined: automatic (Preferences)
 	openView: 'home', // view a file opens in (Preferences)
 	tab: 'sketch', // toolbar tab
-	mouse: { x: 0, y: 0, ndc: new THREE.Vector2() }, // pixels in the 3D view, and normalised device coords
+	phone: false, // is the phone layout on (see PHONE LAYOUT)?
+	mouse: { x: 0, y: 0, ndc: new THREE.Vector2(), finger: false }, // pixels in the 3D view, and normalised device coords; a finger in the phone layout?
 	dirty: false, // unsaved changes
 	edits: 0, // document changes so far (counts on when the undo list is full)
 	drawCons: false, // new sketch curves are construction geometry
@@ -7859,6 +7996,7 @@ function setMouse(e) {
 		setActive(Math.max(0, Math.min(app.kernels.length - 1, Math.floor(x))));
 	}
 	const b = paneRect();
+	app.mouse.finger = app.phone && e.pointerType === 'touch';
 	app.mouse.x = e.clientX - b.left;
 	app.mouse.y = e.clientY - b.top;
 	app.mouse.ndc.set((app.mouse.x / b.width) * 2 - 1, (-app.mouse.y / b.height) * 2 + 1);
@@ -8693,6 +8831,7 @@ function setKernels(names, start) {
 	renderTree();
 	renderPanel();
 	showBusy();
+	showKernelState(app.kernel, app.kernel.state, app.kernel.bad); // status text and view labels, also when a view was removed
 }
 // Make another view the active one: picking and the panels then use its kernel's bodies. The model is the same,
 // so what is selected stays selected.
@@ -9380,9 +9519,12 @@ function pickModel(o = {}) {
 	// beside the camera, so measuring from the camera position hid every edge away from the screen centre
 	const occluded = p => r.origin.distanceTo(p) > surfD + pxPerUnitAt(p) * 4;
 	const srcTag = o.pick ? 'pick' : 'main';
+	// a model is small on a phone, so its corners and edges crowd out its faces: when a finger may pick a face too,
+	// they need a closer hit (turn Face off in the Select bar for the full reach)
+	const reach = m.finger && f.face ? 0.5 : 1;
 	if (f.vertex && !o.noVertex) {
 		let best = null,
-			bd = 8;
+			bd = 8 * reach;
 		for (const b of src)
 			for (const v of b.verts) {
 				const s = toScr(v);
@@ -9418,7 +9560,7 @@ function pickModel(o = {}) {
 						bi = i;
 					}
 				}
-				if (bd < 6)
+				if (bd < 6 * reach)
 					cand.push({
 						d: bd,
 						p: segPt(e.P[bi], e.P[bi + 1]),
@@ -18032,7 +18174,7 @@ featureTool({
 	up(e, moved) {
 		const g = this.grab;
 		this.grab = null;
-		if (g && moved) {
+		if (g && moved && g.sn !== undefined) {
 			const d = clone(g.sk.data),
 				p = d.pts.find(q => q.id === g.p.id);
 			d.cons = d.cons.filter(c => !(c.type === 'fix' && c.refs[0] === p.id));
@@ -19309,6 +19451,7 @@ treeEl.addEventListener('contextmenu', e => {
 	}
 	// a smaller window keeps moved panels on screen
 	addEventListener('resize', () => {
+		if (app.phone) return; // there they are docked; their places are for the normal layout
 		for (const id in saved) if ($(id)) saved[id] = place($(id), saved[id].x, saved[id].y);
 	});
 }
@@ -19990,6 +20133,7 @@ function applyPrefs() {
 	controls.zoomSpeed = $('pref-zoomrev').checked ? -1 : 1;
 	controls.zoomToCursor = $('pref-zoomcur').checked;
 	resMonitor($('pref-monitor').checked);
+	chooseLayout();
 	syncPreset();
 	requestRender();
 	const n = Math.round(+$('pref-undo').value);
@@ -20033,6 +20177,7 @@ function savePrefs() {
 				zoomRev: $('pref-zoomrev').checked,
 				zoomCursor: $('pref-zoomcur').checked,
 				monitor: $('pref-monitor').checked,
+				phone: $('pref-phone').checked,
 				kernels: app.kernels.map(K => K.name)
 			})
 		);
@@ -20040,7 +20185,7 @@ function savePrefs() {
 }
 // prettier-ignore
 ['pref-theme', 'pref-units', 'pref-grid', 'pref-showgrid', 'pref-auto', 'pref-undo', 'pref-tbstyle', 'pref-gfx', 'pref-smooth',
-	'pref-edges', 'pref-dp', 'pref-view', 'pref-proj', 'pref-ground', 'pref-mouse', 'pref-orbit', 'pref-zoomrev', 'pref-zoomcur', 'pref-monitor'
+	'pref-edges', 'pref-dp', 'pref-view', 'pref-proj', 'pref-ground', 'pref-mouse', 'pref-orbit', 'pref-zoomrev', 'pref-zoomcur', 'pref-monitor', 'pref-phone'
 ].forEach(id => $(id).addEventListener('change', applyPrefs));
 // Preferences window: show a page (a category shows all of its pages), titled 'Category › Page'
 function openPrefs(pg) {
@@ -20114,6 +20259,7 @@ try {
 		$('pref-zoomrev').checked = !!p.zoomRev;
 		$('pref-zoomcur').checked = p.zoomCursor !== false;
 		$('pref-monitor').checked = !!p.monitor;
+		$('pref-phone').checked = p.phone !== false;
 		app.openView = $('pref-view').value;
 		app.hiddenOrigin = new Set(
 			p.hiddenOrigin || p.hiddenPlanes || (p.planes === false ? ['XY', 'XZ', 'YZ'] : [])
@@ -20806,6 +20952,7 @@ function setNav(m) {
 	if (nav.mode && nav.left !== null) controls.mouseButtons.LEFT = nav.left; // the preset's left button back
 	nav.mode = nav.mode === m ? null : m;
 	nav.left = null;
+	controls.touches.ONE = nav.mode === 'pan' ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE; // one finger, as the left button
 	if (NAV_LEFT[nav.mode]) {
 		nav.left = controls.mouseButtons.LEFT;
 		controls.mouseButtons.LEFT = NAV_LEFT[nav.mode];
@@ -21336,6 +21483,202 @@ function loop(t) {
 	updateLabels();
 	stats.frames++;
 	stats.ms = performance.now() - t0;
+}
+
+// ── PHONE LAYOUT ────────────────────────────────────────────────
+// Everything the phone layout does beyond its style sheet (#phone-css). Its listeners exist only while it is on,
+// so the normal layout runs without any of this. The rest of the program knows of it only by app.phone and
+// app.mouse.finger.
+// OrbitControls already turns one finger into orbit and two into pinch and pan. Added here: tools get the touched
+// spot as their mouse (a screen has no hover), double-tap and long-press stand in for double-click and right-click,
+// and buttons for Esc, Enter, Del and Shift (Multi).
+const phone = { upright: phoneUpright(), width: document.documentElement.clientWidth, leave: null };
+// put on the layout that Settings and the way the phone is held ask for
+function chooseLayout() {
+	const on = $('pref-phone').checked && phone.upright;
+	if (on === app.phone) return;
+	app.phone = on;
+	setPhoneLayout(on);
+	if (on) phone.leave = enterPhoneLayout();
+	else phone.leave();
+	dispatchEvent(new Event('resize')); // moved panels go back to their places
+	requestRender();
+}
+addEventListener('resize', () => {
+	// the on-screen keyboard makes the page shorter, which is not the phone being turned
+	const width = document.documentElement.clientWidth,
+		typing = document.activeElement?.matches('input,select,textarea');
+	if (typing && width === phone.width) return;
+	phone.width = width;
+	phone.upright = phoneUpright();
+	chooseLayout();
+});
+// start the phone layout; gives the function that ends it
+function enterPhoneLayout() {
+	const SLOP = 10; // a finger that strayed less than this (pixels) has tapped, as in the pointermove handler above
+	const HOT = '#canvas-container, #feature-tree, #timeline'; // where double-tap and long-press work
+	const off = new AbortController(); // ends all the listeners below
+	// they all run before the program's own (capture)
+	const listen = (to, types, fn) =>
+		types.split(' ').forEach(t => to.addEventListener(t, fn, { capture: true, passive: false, signal: off.signal }));
+	const onTouch = (to, types, fn) => listen(to, types, e => e.pointerType === 'touch' && fn(e));
+
+	const fingers = new Map(); // fingers on the screen: id → where they went down (x0, y0) and are (x, y)
+	let multi = false, // the Multi button: every touch counts as Shift + click
+		tap = null, // a touch that may still be a tap: { x, y, t: when }
+		lastTap = null, // the tap before, for a double-tap
+		pressTimer = 0, // runs out when a touch becomes a long press
+		dblAt = -1e9, // when the last double-tap and context menu were, to drop the browser's own
+		menuAt = -1e9;
+	const notATap = () => {
+		tap = null;
+		clearTimeout(pressTimer);
+	};
+	// the press on the view is spent (a second finger, a long press): no click follows, and a drag ends where it is
+	const endPress = ({ x, y }) => {
+		const d = pointerDown;
+		dropToolMove();
+		if (d?.mode === 'tool' || (d?.mode === 'handle' && d.moved)) {
+			d.moved = true;
+			dispatchEvent(new PointerEvent('pointerup', { clientX: x, clientY: y, button: 0 }));
+		}
+		if (d?.mode === 'handle') gizmoPart = null;
+		pointerDown = nav.box = null;
+		$('zbox').hidden = true;
+		controls.enabled = true;
+	};
+
+	// fingers, taps and long presses
+	onTouch(window, 'pointerdown pointermove pointerup click', e => {
+		if (multi) Object.defineProperty(e, 'shiftKey', { value: true });
+	});
+	onTouch(window, 'pointerdown', e => {
+		const x = e.clientX,
+			y = e.clientY,
+			target = e.target;
+		if (e.isPrimary) fingers.clear(); // the first finger: any other was lost track of
+		fingers.set(e.pointerId, { x0: x, y0: y, x, y });
+		notATap();
+		// a panel's title is not for dragging here: a tap folds the panel (see click below)
+		if (target.closest('.panel .head') && !target.closest('button')) e.stopPropagation();
+		if (fingers.size > 1 || !target.closest(HOT)) return;
+		tap = { x, y, t: performance.now() };
+		pressTimer = setTimeout(() => {
+			tap = null;
+			if (target === canvas) {
+				endPress({ x, y });
+				setMouse(e);
+			}
+			target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 2 }));
+		}, 500);
+	});
+	onTouch(window, 'pointermove', e => {
+		const f = fingers.get(e.pointerId);
+		if (!f) return;
+		f.x = e.clientX;
+		f.y = e.clientY;
+		if (Math.hypot(f.x - f.x0, f.y - f.y0) > SLOP) notATap();
+	});
+	onTouch(window, 'pointerup pointercancel', e => {
+		fingers.delete(e.pointerId);
+		const t = e.type === 'pointerup' && tap,
+			now = performance.now(),
+			x = e.clientX,
+			y = e.clientY,
+			target = e.target;
+		notATap();
+		if (!t) return;
+		if (lastTap && now - lastTap.t < 350 && Math.hypot(x - lastTap.x, y - lastTap.y) < 30) {
+			lastTap = null;
+			dblAt = now;
+			// after this tap's own click has been handled, as a mouse's double-click comes last
+			setTimeout(() =>
+				(target.isConnected ? target : document.elementFromPoint(x, y) || target).dispatchEvent(
+					new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: x, clientY: y })
+				)
+			);
+		} else lastTap = { x, y, t: now };
+	});
+	// one gesture, one event: the browser's own double-click or context menu for the same gesture is dropped
+	const drop = e => {
+		e.stopImmediatePropagation();
+		e.preventDefault();
+	};
+	listen(window, 'dblclick', e => {
+		if (e.isTrusted && performance.now() - dblAt < 600) drop(e);
+	});
+	listen(window, 'contextmenu', e => {
+		if (!e.target.closest(HOT)) return;
+		if (performance.now() - menuAt < 800) drop(e);
+		else menuAt = performance.now();
+	});
+	listen(document, 'gesturestart', e => e.preventDefault()); // iOS: no zooming of the page itself
+
+	// the view: tools follow the finger
+	onTouch(canvas, 'pointerdown', e => {
+		if (fingers.size > 1) return endPress([...fingers.values()][0]); // two fingers move the view
+		rightDown = { x: e.clientX, y: e.clientY }; // where the contextmenu handler expects the press
+		if (pointerDown && !pointerDown.mode) app.tool?.move?.(e);
+	});
+	onTouch(window, 'pointerup', e => {
+		// a tap picks where the finger came up (also in the pan, orbit and zoom modes)
+		if (e.target !== canvas || !pointerDown || pointerDown.moved || (pointerDown.mode && pointerDown.mode !== 'nav')) return;
+		setMouse(e);
+		app.tool?.move?.(e);
+	});
+	onTouch(canvas, 'pointerleave', e => e.stopImmediatePropagation()); // a lifted finger is not a mouse leaving: keep the preview
+
+	// panels: a tap on the title folds or opens them, and the model tree starts folded
+	listen(document, 'click', e => {
+		const head = !e.target.closest('button') && e.target.closest('.panel .head');
+		if (head) head.querySelector('.fold-btn').click();
+	});
+	const tree = $('feature-tree'),
+		foldTree = on => tree.classList.contains('collapsed') !== on && $('tree-toggle').click(),
+		wasFolded = tree.classList.contains('collapsed');
+	foldTree(true);
+
+	// the tool panel sits above the bars at the bottom: tell the style sheet how tall they are
+	const bars = document.querySelector('.hud-bottom'),
+		root = document.documentElement,
+		barHeight = new ResizeObserver(() => root.style.setProperty('--hb', bars.offsetHeight + 'px'));
+	barHeight.observe(bars);
+
+	// the keys, under the view cube
+	const keys = document.createElement('div');
+	keys.className = 'qk surface';
+	keys.innerHTML =
+		'<button data-k="Escape">Esc</button><button data-k="Enter">Enter</button><button data-k="Delete" title="Delete">Del</button>' +
+		'<button data-k="multi" title="Add to selection (Shift)">Multi</button>';
+	keys.addEventListener('click', e => {
+		const b = e.target.closest('button'),
+			field = document.activeElement;
+		if (!b) return;
+		if (b.dataset.k === 'multi') return b.classList.toggle('active', (multi = !multi));
+		// a field being typed in gets the key itself (Enter applies it); otherwise the page does
+		(field?.matches('input,select') ? field : document).dispatchEvent(
+			new KeyboardEvent('keydown', { key: b.dataset.k, bubbles: true, cancelable: true })
+		);
+	});
+	document.querySelector('.hud-right').appendChild(keys);
+
+	// texts that speak of a mouse
+	const tip = $('empty-hint'),
+		tipHtml = tip.innerHTML;
+	tip.textContent = 'Double-tap a plane to start a sketch';
+	$('help-touch').hidden = false;
+
+	return () => {
+		notATap();
+		if (pointerDown) endPress(app.mouse);
+		off.abort();
+		barHeight.disconnect();
+		root.style.removeProperty('--hb');
+		keys.remove();
+		foldTree(wasFolded);
+		tip.innerHTML = tipHtml;
+		$('help-touch').hidden = true;
+	};
 }
 
 // ── boot ────────────────────────────────────────────────────────
