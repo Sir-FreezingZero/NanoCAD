@@ -20959,7 +20959,7 @@ canvas.addEventListener(
 				const it = pickModel({ filters: { vertex: false, edge: false, body: false, face: true }, sketch: false });
 				if (lookAtSel(it)) setNav(null);
 				else hint('Look at: click a flat face or a plane');
-			}
+			} else pointerDown = { x: app.mouse.x, y: app.mouse.y, moved: false, mode: 'nav' }; // a drag moves the view, a click picks
 			return;
 		}
 		if (e.button === 0) {
@@ -20993,7 +20993,8 @@ addEventListener('pointermove', e => {
 	if (e.target.closest && e.target.closest('.surface,.tab,.viewcube,.vc-btn') && !pointerDown) return;
 	setMouse(e);
 	if (pointerDown) {
-		if (!pointerDown.moved && Math.hypot(app.mouse.x - pointerDown.x, app.mouse.y - pointerDown.y) > 4)
+		// (a finger never holds quite still)
+		if (!pointerDown.moved && Math.hypot(app.mouse.x - pointerDown.x, app.mouse.y - pointerDown.y) > (e.pointerType === 'touch' ? 10 : 4))
 			pointerDown.moved = true;
 		if (pointerDown.mode === 'handle' && pointerDown.moved) dragHandle(pointerDown.h);
 		else if (pointerDown.mode === 'tool') app.tool?.drag?.(e);
@@ -21042,6 +21043,12 @@ addEventListener('pointerup', e => {
 	pointerDown = null;
 	controls.enabled = true;
 	if (e.button !== 0) return;
+	if (d.mode === 'nav') {
+		if (d.moved) return;
+		app.tool?.down?.(e);
+		app.tool?.up?.(e, false);
+		return;
+	}
 	if (d.mode === 'handle') {
 		setHud(null);
 		gizmoPart = null;
