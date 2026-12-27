@@ -111,7 +111,10 @@ nanocadKernel('Nanocore', {
                 const spine = wire(segs, true);
                 return loops.map(l => k.sweep(k.planarFace([wire(l)]), spine)).reduce(fuse);
             },
-            loft: (loops, ruled) => k.loft(loops.map(l => wire(l)), { ruled, solid: true }),
+            // (a face's first wire is its outline)
+            loft: (sections, ruled) => k.loft(sections.map(s => (s.f ? k.children(s.f)[0] : wire(s))), { ruled, solid: true }),
+            taper: (solid, walls, angle, origin, direction) =>
+                k.draft(solid, walls.map(w => w.f), -radians(angle), { direction, origin }),
             fuse,
             cut: (a, b) => k.cut(a, b),
             common: (a, b) => k.common(a, b),

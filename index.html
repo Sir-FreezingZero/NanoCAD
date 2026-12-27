@@ -2710,7 +2710,9 @@ function setPhoneLayout(on) {
 //   extrude(profiles, vector), revolve(profiles, origin, direction, angle)      solids
 //   extrudeFace(face, vector, shift?), revolveFace(face, origin, direction, angle)   the same from a body's face
 //   sweep(loops, points, segments)               along the line through the points, or the curves they were taken from
-//   loft(loops, ruled)
+//   loft(sections, ruled)                        a section is a loop, or a flat face: its outline
+//   taper(solid, faces, angle, origin, direction)  walls leaned from the plane through origin square to direction:
+//                                                outwards along it, inwards for a negative angle
 //   fuse(a, b), cut(a, b), common(a, b)
 //   unify(shape)                                 faces and edges that continue each other become one; takes shape over
 //   fillet(shape, edges, r), chamfer(shape, edges, d), shell(shape, faces, t)
@@ -3109,6 +3111,35 @@ function keepFaceSolid(f, shape) {
 	if (old) free(old.shape);
 	faceSolids.set(f.id, { shape: copyOf(shape) });
 }
+// An extrude over its length: make(start, length) gives the straight solid, from start along n. With a loft angle
+// (f.taper) its walls lean out from the profile's plane through o, both ways if it runs both ways.
+function extrudeSpan(f, o, n, make) {
+	if (!f.taper) return make(f.start, f.len);
+	const end = f.start + f.len,
+		spans = f.start < 0 && end > 0 ? [[0, end], [0, f.start]] : [[f.start, f.len]];
+	return spans
+		.map(([start, len]) => {
+			const dir = len < 0 ? mul3(n, -1) : n,
+				at = add3(o, mul3(n, start));
+			// (each solid by itself: leaning out, two can run into each other)
+			return kernel
+				.solids(make(start, len))
+				.map(solid => {
+					const walls = kernel.faces(solid).filter(x => Math.abs(dot3(x.n, dir)) < 0.5);
+					try {
+						const leaned = kernel.taper(solid, walls, f.taper, at, dir);
+						// where the walls meet before the end, no end face is left
+						if (!kernel.faces(leaned).some(x => dot3(x.n, dir) > 0.999 && Math.abs(dot3(sub3(x.c, at), dir) - Math.abs(len)) < 1e-6 * (1 + Math.abs(len)))) throw new Error('The walls meet');
+						return leaned;
+					} catch (e) {
+						if (isFatal(e)) throw e;
+						throw new Error('The sides cannot lean this far: try a smaller loft angle or distance' + (walls.every(x => ['PLANE', 'CYLINDRE'].includes(x.t)) ? '' : ' (free-form sides cannot lean)'));
+					}
+				})
+				.reduce((a, b) => kernel.fuse(a, b));
+		})
+		.reduce((a, b) => kernel.fuse(a, b));
+}
 // the solid an extrude / revolve / sweep / loft adds or cuts, before it meets the bodies (bodies: as they
 // are before it; a feature mirror or pattern copies it without)
 function featureSolid(f, bodies) {
@@ -3117,10 +3148,9 @@ function featureSolid(f, bodies) {
 			faces = f.faces || [];
 		let tool = null;
 		if (f.regions.length) {
-			const dir = mul3(basisOf(f).n, sg);
-			const v = dir.map(x => x * f.len);
-			// off: Start offset, along the sketch normal whichever way the extrude goes
-			tool = kernel.extrude(regions3(f, f.start * sg + (f.off || 0)), v);
+			const B = basisOf(f),
+				off = f.off || 0; // Start offset, along the sketch normal whichever way the extrude goes
+			tool = extrudeSpan(f, add3(B.o, mul3(B.n, off)), mul3(B.n, sg), (start, len) => kernel.extrude(regions3(f, start * sg + off), mul3(B.n, sg * len)));
 		}
 		// flat faces of bodies as profiles (push / pull): each goes along its own outward normal (Flip: inward),
 		// found again on the bodies as they are before this feature. A feature mirror / pattern made later
@@ -3133,8 +3163,8 @@ function featureSolid(f, bodies) {
 			}
 			for (const fc of profileFaces(bodies, faces)) {
 				const n = mul3(fc.n, sg),
-					sh = f.start + (f.off || 0) * sg,
-					part = kernel.extrudeFace(fc, mul3(n, f.len), sh ? mul3(n, sh) : null);
+					off = (f.off || 0) * sg,
+					part = extrudeSpan(f, add3(fc.c, mul3(n, off)), n, (start, len) => kernel.extrudeFace(fc, mul3(n, len), start + off || f.taper ? mul3(n, start + off) : null));
 				tool = tool ? kernel.fuse(tool, part) : part;
 			}
 			keepFaceSolid(f, tool);
@@ -3142,9 +3172,12 @@ function featureSolid(f, bodies) {
 		if (!tool) throw new Error('No profile');
 		return tool;
 	} else if (f.kind === 'revolve') {
-		// axis: an origin axis (point + direction), or two points in a sketch placed on its plane as it is now
+		// axis: an origin axis (point + direction); an edge or round face of a body, found again on the bodies as they
+		// are before this feature (kept with the planes, for copies of it and for the page); or two points in a
+		// sketch placed on its plane as it is now
 		let O, D0;
-		if (f.axis.on) ({ o: O, v: D0 } = builtOf(f.axis.on));
+		if (f.axis.body) ({ o: O, v: D0 } = bodies ? (planes[f.id] = refLine(bodies, f.axis)) : builtOf(f.id));
+		else if (f.axis.on) ({ o: O, v: D0 } = builtOf(f.axis.on));
 		else if (f.axis.d) [O, D0] = [f.axis.o, f.axis.d];
 		else {
 			const B = planes[f.axis.pl] || f.axis.basis;
@@ -3184,11 +3217,19 @@ function featureSolid(f, bodies) {
 		return tool;
 	} else if (f.kind === 'loft') {
 		if (f.sections.length < 2) throw new Error('Pick at least two sections');
+		// flat faces of bodies as sections: as for an extrude
+		const faces = f.sections.some(s => s.face);
+		if (faces && !bodies) {
+			const kept = faceSolids.get(f.id);
+			if (!kept) throw new Error('Lofted faces not found');
+			return copyOf(kept.shape);
+		}
 		const tool = kernel.loft(
-			f.sections.map(s => loop3(basisOf(s), s.outer)),
+			f.sections.map(s => (s.face ? profileFaces(bodies, [s.face])[0] : loop3(basisOf(s), s.outer))),
 			!!f.ruled
 		);
 		if (!tool || isEmpty(tool)) throw new Error('Loft failed');
+		if (faces) keepFaceSolid(f, tool);
 		return tool;
 	}
 	throw new Error('Not a solid feature');
@@ -4305,7 +4346,30 @@ async (files, sources) => {
 				.map(l => replicad.genericSweep(makeWire(l), spine, { transitionMode: 'round' }))
 				.reduce((a, b) => a.fuse(b));
 		},
-		loft: (loops, ruled) => replicad.loft(loops.map(makeWire), { ruled }),
+		loft: (sections, ruled) => replicad.loft(sections.map(s => (s.f ? s.f.outerWire() : makeWire(s))), { ruled }),
+		taper(solid, walls, angle, o, d) {
+			const draft = new OC.BRepOffsetAPI_DraftAngle_2(solid.wrapped),
+				at = new OC.gp_Pnt_3(...o),
+				dir = new OC.gp_Dir_4(...d),
+				plane = new OC.gp_Pln_3(at, dir),
+				progress = new OC.Message_ProgressRange_1();
+			try {
+				for (const { f } of walls) {
+					draft.Add(f.wrapped, dir, (-angle * Math.PI) / 180, plane, true);
+					if (!draft.AddDone()) throw new Error('This wall cannot lean');
+				}
+				draft.Build(progress);
+				if (!draft.IsDone()) throw new Error('The walls cannot lean this far');
+				const shape = replicad.cast(draft.Shape()),
+					check = new OC.BRepCheck_Analyzer(shape.wrapped, true, false),
+					good = check.IsValid_2();
+				check.delete();
+				if (!good) throw new Error('The walls run into each other');
+				return shape;
+			} finally {
+				for (const x of [draft, at, dir, plane, progress]) x.delete();
+			}
+		},
 		fuse: (a, b) => a.fuse(b),
 		cut: (a, b) => a.cut(b),
 		common: (a, b) => a.intersect(b),
@@ -4485,7 +4549,7 @@ async (files, sources) => {
  *     sketch    { plane: 'XY' | 'XZ' | 'YZ' | 'FACE', basis?, face?, data: sketch data, hidden }
  *     extrude   { sketch: id, pts: [point inside each picked profile], len, len2, side: 'one'|'sym'|'two'|
  *                 'next'|'vertex'|'all'|'allb' (through all, both ways), start: 'profile'|'offset', off,
- *                 flip, op: 'new'|'join'|'cut'|'int', target }
+ *                 taper: loft angle, degrees the sides lean out (negative: in), flip, op: 'new'|'join'|'cut'|'int', target }
  *     cplane    { how: 'off'|'angle'|'mid'|'3pt', refs: [reference], off · angle · flip, basis: axes of a plane
  *                 off a face, at: where it was last } — a construction plane; sketches on it have plane: its id
  *     caxis     { how: 'line'|'2pt'|'2pl'|'square', refs: [reference], at } — a construction axis
@@ -4497,12 +4561,12 @@ async (files, sources) => {
  *                 reference, about: 'mid'|'origin', angle, keep: turn copies, n: number of copies }
  *     mirror / patternl / patternc  { ot: 'bodies'|'feats', feats: [feature ids] (Features), target,
  *                 pl (mirror) · dir, dir2: 'x'|'y'|'z'|caxis id|'edge', e1 / e2: {v} (patternl) · axis, ax: {o, v} }
- *     revolve   { sketch, pts, axis: {k: 'h'|'v'|'line', ent?}, angle, side: 'one'|'sym'|'two', angle2,
+ *     revolve   { sketch, pts, axis: {k: 'h'|'v'|'line', ent?} or an edge or face reference, angle, side: 'one'|'sym'|'two', angle2,
  *                 flip, op, target }
  *     split     { target: [body ids], by: [{k: 'plane', name} | {k: 'face', ...face signature} | {k: 'body', body} |
  *                 {k: 'curve', sk, ent}], keep: 'both'|'first'|'second' }
  *     boolean   { op: 'join'|'cut'|'int', target: [body ids], tools: [body ids] (cut), keep: keep the other bodies }
- *     sweep     { sketch, pts, path: {sk, ent}, op, target } · loft { profs: [{sk, p}], ruled, op, target }
+ *     sweep     { sketch, pts, path: {sk, ent}, op, target } · loft { profs: [{sk, p} or face reference], ruled, op, target }
  *     fillet / chamfer  { edges: [edge reference], r / d, chain: tangent chain on }
  *     shell     { faces: [face reference], t: thickness, out: grow outwards }
  *     delface   { faces: [face reference], whole: a click takes the whole hole, pocket or boss }
@@ -6938,6 +7002,8 @@ const app = {
 	// links } plus drawing caches (bref: projected body edges, _view: point display, _grid, _ik/_iv/_rk/_rv: indexes)
 	sk: null,
 	tool: null, // active tool (from TOOLS)
+	docNo: 0, // goes up when another document takes the place of this one: what was begun for the old one is dropped then
+	openNo: 0, // goes up with every STEP file opened: only the last one asked for is shown
 	edit: null, // feature being created / edited: { f, isNew, idx, pre: sketches it made while open (hole points) }
 	sel: [], // selected model items (picks: {k: 'face' | 'edge' | 'vtx' | 'body' | 'plane' | 'axis' | ..., ...})
 	hover: null, // model item under the mouse
@@ -8373,6 +8439,7 @@ function moveSpec(f, list) {
 	const axis = f.axis === 'edge' ? refSpec(f.edge, list) : WORLD_AXES[f.axis] && f.about !== 'origin' ? { mid: WORLD_AXES[f.axis] } : axisSpec(f.axis, list);
 	return { ...base, how: 'turn', angle: +f.angle || 0, axis };
 }
+const REVOLVE_AXIS = 'Pick the axis: a line of a sketch, an edge or round face of a body, or an origin axis';
 // a revolve's spec: sketch profiles and / or flat faces, and the axis (see the kernel's featureSolid)
 function revolveSpec(f, list) {
 	const faces = f.faces || [];
@@ -8390,23 +8457,23 @@ function revolveSpec(f, list) {
 		regions = rs.map(r => ({ outer: segCV(r.outer), holes: r.holes.map(segCV) }));
 		({ pl, basis } = sketchPlaneSpec(skf));
 	} else if (!faces.length) throw new Error('No profiles selected');
-	// the axis: an origin axis; a line of a sketch; or the profile sketch's own X / Y axis. Sketch axes go as two
+	// the axis: an origin axis; an edge or round face; a line of a sketch; or the profile sketch's own X / Y axis. Sketch axes go as two
 	// points in their sketch, placed by the kernel on its plane as it is in this build (a face sketch moves)
 	const ax = f.axis;
 	let axis;
 	if (ax.k === 'world') {
 		const { o, v, on } = axisSpec(ax.axis, list);
 		axis = on ? { on } : { o, d: v };
-	}
+	} else if (ax.k === 'edge' || ax.k === 'face') axis = refSpec(ax, list);
 	else if (ax.k === 'line') {
 		const lk = list.find(x => x.id === (ax.sk || f.sketch) && x.type === 'sketch'),
 			e = lk?.data.ents.find(x => x.id === ax.ent);
-		if (!e) throw new Error('Pick the axis: a line in a sketch, or an origin axis');
+		if (!e) throw new Error(REVOLVE_AXIS);
 		planeOk(lk, list);
 		const { P } = sketchIndex(lk.data);
 		axis = { ...sketchPlaneSpec(lk), a: [P.get(e.a).x, P.get(e.a).y], b: [P.get(e.b).x, P.get(e.b).y] };
 	} else if (skf) axis = { pl, basis, a: [0, 0], b: ax.k === 'h' ? [1, 0] : [0, 1] };
-	else throw new Error('Pick the axis: a line in a sketch, or an origin axis');
+	else throw new Error(REVOLVE_AXIS);
 	// one side, symmetric (half each way) or two sides (angle one way, angle 2 the other) — as Extrude
 	const a1 = +f.angle,
 		a2 = f.side === 'two' ? +f.angle2 || 0 : 0,
@@ -8466,6 +8533,7 @@ function resolveSpec(f, list) {
 				L = 2 * len;
 			}
 			if (!(L > 0)) throw new Error('Invalid distance');
+			if (Math.abs(+f.taper || 0) >= 89) throw new Error('The loft angle must be less than 89°');
 			return {
 				kind: 'extrude',
 				id: f.id,
@@ -8476,6 +8544,7 @@ function resolveSpec(f, list) {
 				start,
 				off: f.start === 'offset' ? +f.off || 0 : 0,
 				len: L,
+				taper: +f.taper || 0,
 				flip: !!f.flip,
 				op: f.op,
 				target: f.target
@@ -8484,8 +8553,9 @@ function resolveSpec(f, list) {
 		throw new Error('Unknown profile feature');
 	}
 	if (f.type === 'loft') {
-		if (!f.profs || f.profs.length < 2) throw new Error('Pick sections in at least two sketches');
+		if (!f.profs || f.profs.length < 2) throw new Error('Pick at least two sections');
 		const sections = f.profs.map(x => {
+			if (x.body) return { face: x };
 			const skf = list.find(y => y.id === x.sk && y.type === 'sketch');
 			if (!skf) throw new Error('Section sketch missing');
 			planeOk(skf, list);
@@ -8699,7 +8769,7 @@ function makeSpecs() {
 	// features whose editing needs the bodies as they were before them: picking references,
 	// or an extrude measuring "up to next" / "through all" (which must not measure itself)
 	const wantsPick = f =>
-		['fillet', 'chamfer', 'shell', 'delface', 'mirror', 'hole', 'split', 'boolean', 'move'].includes(f.type) ||
+		['revolve', 'loft', 'fillet', 'chamfer', 'shell', 'delface', 'mirror', 'hole', 'split', 'boolean', 'move'].includes(f.type) ||
 		(f.type === 'extrude' && (['next', 'all', 'allb', 'vertex'].includes(f.side) || f.faces?.length > 0));
 	for (const f of list) {
 		if (f.sup) continue;
@@ -9064,7 +9134,7 @@ function onKernel(K, m) {
 	else if (m.type === 'crashed') restartKernel(K, m.err);
 	else if (m.type === 'built') {
 		K.busy = false;
-		applyBuild(K, m);
+		if (K.docNo === app.docNo) applyBuild(K, m); // (else of a document no longer open)
 		pumpKernel(K);
 		showBusy();
 	} else if (m.type === 'step' || m.type === 'parts' || m.type === 'clashes' || m.type === 'mass') {
@@ -9100,6 +9170,7 @@ function pumpKernel(K) {
 	const sp = makeSpecs();
 	K.localStatus = sp.local;
 	K.busy = true;
+	K.docNo = app.docNo;
 	K.t0 = performance.now();
 	showBusy();
 	// bodies already on screen (display, and pick bodies while editing a fillet / chamfer / shell)
@@ -9306,8 +9377,8 @@ function applyBuild(K, m) {
 	shadowsChanged();
 	if (m.pick) {
 		built.pick = reuseBodies(built.pick || [], m.pick, true, K.gPick);
-		// an extrude only measures against these bodies; their pick outlines would just be clutter
-		const show = app.edit?.f.type !== 'extrude';
+		// for these the pick outlines of the bodies would just be clutter over the preview
+		const show = !['extrude', 'revolve', 'loft'].includes(app.edit?.f.type);
 		built.pick.forEach(o => (o.group.visible = show));
 	} else {
 		(built.pick || []).forEach(o => disposeObj(o.group));
@@ -9417,7 +9488,7 @@ function renderSketches() {
 	syncCPlanes();
 	[...gSketches.children].forEach(disposeObj);
 	const end = app.edit ? (app.edit.isNew ? app.edit.idx : featIdx(app.edit.f.id)) : rollEnd();
-	// a sketch picked for an extrude / revolve, and the hole-position sketches of a hole, are shown while
+	// a sketch picked for an extrude / revolve, those of a loft's sections, and the hole-position sketches of a hole, are shown while
 	// it is edited, even if hidden; no other hidden sketch is revealed (picking one goes through the tree)
 	const ef = app.edit?.f,
 		show = new Set(
@@ -9425,6 +9496,8 @@ function renderSketches() {
 				? []
 				: ['extrude', 'revolve'].includes(ef.type)
 				  ? [ef.sketch]
+				  : ef.type === 'loft'
+				  ? ef.profs.map(x => x.sk)
 				  : ef.type === 'hole'
 					? (ef.pts || []).map(x => x.sk)
 					: []
@@ -15823,7 +15896,7 @@ profileTool({
 	hintText: 'Extrude: click a sketch (model tree or view), its profiles or flat faces of a body, then type a distance',
 	mainField: 'len',
 	takesFaces: true, // flat faces of bodies are profiles too (push / pull), as in Revolve
-	fields: { len: 'len', len2: 'len', side: 'str', start: 'str', off: 'off', flip: 'bool', op: 'str', target: 'str' },
+	fields: { len: 'len', len2: 'len', side: 'str', start: 'str', off: 'off', taper: 'sang', flip: 'bool', op: 'str', target: 'str' },
 	make() {
 		return {
 			id: newFeatureId(),
@@ -15836,6 +15909,7 @@ profileTool({
 			faces: [], // flat faces of bodies (stored references, as Revolve's)
 			len: 10,
 			len2: 10,
+			taper: 0,
 			side: 'one',
 			vtx: null,
 			flip: false,
@@ -16051,6 +16125,8 @@ profileTool({
 					  ? 'Extrudes far enough both ways to pass through every body.'
 					  : 'Extrudes far enough to pass through every body.'
 			);
+		h += ui.num('taper', 'Loft angle', fmtAngle(+f.taper || 0));
+		if (f.taper) h += ui.note(`The sides lean ${f.taper > 0 ? 'outwards' : 'inwards'} from the profile.`);
 		return this.panelOf(h + ui.chk('flip', 'Flip', f.flip) + opHTML(f));
 	},
 	validate(f) {
@@ -16065,12 +16141,13 @@ profileTool({
 	label: 'Revolve',
 	icon: ICONS.revolve,
 	key: 'q',
-	hintText: 'Revolve: click a sketch, its profiles or flat faces of a body, then a line or an origin axis for the axis',
+	hintText: 'Revolve: click a sketch, its profiles or flat faces of a body, then a sketch line, an edge or an origin axis to turn about',
 	mainField: 'angle',
 	fields: { angle: 'ang', angle2: 'ang', side: 'str', flip: 'bool', op: 'str', target: 'str' },
 	// which box is filling: 'prof' (profiles: sketch profiles and flat faces of bodies, as Fusion and Onshape),
 	// 'axis', or 'auto': Axis once there are profiles but no axis yet. A line of the profiles' sketch is the
-	// axis either way; the Axis box also takes a line of any sketch, or an origin axis from the model tree.
+	// axis either way; the Axis box also takes a line of any sketch, a straight or round edge or a round face of a body,
+	// or an origin axis from the model tree.
 	box: 'auto',
 	hasProf: f => f.pts.length > 0 || f.faces?.length > 0,
 	curBox() {
@@ -16086,7 +16163,8 @@ profileTool({
 			pts: [],
 			faces: [], // flat faces of bodies (stored references, as Shell's)
 			// the axis: a line (ent) of a sketch (sk; none: the profiles' sketch), the profiles' sketch X ('h') /
-			// Y ('v') axis, or an origin axis ({ k: 'world', axis: 'X' | 'Y' | 'Z' })
+			// Y ('v') axis, an origin axis ({ k: 'world', axis: 'X' | 'Y' | 'Z' }), or an edge or round face of a body
+			// ({ k: 'edge' | 'face', ...signature })
 			axis: { k: 'line', ent: null },
 			angle: 360,
 			side: 'one',
@@ -16104,17 +16182,19 @@ profileTool({
 			const b = x.k === 'face' ? bodyById(x.body) : null;
 			if (b?.data.faces[x.fi]?.t === 'PLANE') f.faces.push(faceSigOf(b, x.fi));
 		}
+		const edge = app.sel.find(x => x.k === 'edge' && ['LINE', 'CIRCLE'].includes(bodyById(x.body)?.edges[x.ei]?.t));
+		if (edge) f.axis = refOf(edge);
 	},
-	// sketch profiles and curves first; then (filling Profiles) faces of the bodies before this feature
+	// Axis: a line, wherever it is; Profiles: sketch profiles and curves, then faces. Bodies as before this feature
 	pick() {
-		const axisBox = this.curBox() === 'axis',
-			it = pickModel({ filters: { vertex: false, edge: false, face: false, body: false }, planes: false, axes: axisBox });
-		if (it && (it.k === 'region' || it.k === 'skent' || it.k === 'axis')) return it;
-		return this.curBox() === 'prof' ? facePicking.pick() : null;
+		if (this.curBox() === 'axis') return pickRef('line', true);
+		const it = pickRegions();
+		return it && (it.k === 'region' || it.k === 'skent') ? it : facePicking.pick();
 	},
 	onPick(it) {
 		const f = this.f;
 		if (it.k === 'axis') return this.treePick(it);
+		if (it.k === 'edge' || (it.k === 'face' && this.curBox() === 'axis')) return this.setAxis(refOf(it, true));
 		if (it.k === 'face') {
 			const b = bodyById(it.body, true),
 				fc = b?.data.faces[it.fi];
@@ -16126,14 +16206,11 @@ profileTool({
 			return;
 		}
 		if (it.k === 'skent') {
-			const e = featById(it.sk).data.ents.find(x => x.id === it.ent),
-				axisBox = this.curBox() === 'axis';
+			const e = featById(it.sk).data.ents.find(x => x.id === it.ent);
 			// a line of the profiles' sketch, or of any sketch while the Axis box is filling, is the axis
-			if (e?.type === 'line' && (axisBox || it.sk === f.sketch))
+			if (e?.type === 'line' && (this.curBox() === 'axis' || it.sk === f.sketch))
 				return this.setAxis({ k: 'line', ent: it.ent, ...(it.sk !== f.sketch && { sk: it.sk }) });
-			if (axisBox) return hint('The axis must be a straight line, or an origin axis from the model tree');
 		}
-		if (this.curBox() === 'axis') return hint('Axis: click a straight line of a sketch, or an origin axis in the model tree');
 		profilePick(this, it);
 	},
 	// an origin axis from the model tree: the profiles' sketch X or Y axis when it is one, else the origin axis
@@ -16163,7 +16240,7 @@ profileTool({
 	onAct(a) {
 		if (a === 'box-prof' || a === 'box-axis') {
 			this.box = a.slice(4);
-			hint(this.box === 'axis' ? 'Axis: click a straight line of a sketch, or an origin axis in the model tree' : 'Click profiles of a sketch, or flat faces of a body');
+			hint(this.box === 'axis' ? PICK_WHAT.line : 'Click profiles of a sketch, or flat faces of a body');
 			this.renderPanel();
 		} else if (a === 'clr-axis') {
 			this.f.axis = { k: 'line', ent: null };
@@ -16176,13 +16253,19 @@ profileTool({
 			o = [...this.profileHi(), ...(f.faces || []).map(faceHi).filter(Boolean)];
 		if (f.axis.k === 'line' && f.axis.ent) o.push([{ k: 'skent', sk: f.axis.sk || f.sketch, ent: f.axis.ent }, 0xff8800]);
 		if (f.axis.k === 'world') o.push([{ k: 'axis', axis: f.axis.axis }, COLORS.sel]);
-		return o;
+		if (f.axis.body) o.push(refHi(f.axis, true));
+		return o.filter(Boolean);
+	},
+	// where a round edge or face has its axis is known once the kernel has found it
+	onBuilt() {
+		if (this.f?.axis.body && this.f.axis.t !== 'LINE') this.mkHandles();
+		refreshHi();
 	},
 	validate(f) {
 		return !this.hasProf(f)
 			? 'Pick a profile or a flat face'
 			: !this.hasAxis(f)
-			  ? 'Pick the axis: a line of a sketch, or an origin axis'
+			  ? REVOLVE_AXIS
 			  : null;
 	},
 	mkHandles() {
@@ -16201,6 +16284,11 @@ profileTool({
 			D = sketchToWorld(B, P.get(e.b)).sub(O).normalize();
 		} else if (f.axis.k === 'world') {
 			const line = axisLine(f.axis.axis);
+			if (!line) return setHandles([]);
+			({ o: O, v: D } = line);
+		} else if (f.axis.body) {
+			const at = app.built.planes.get(f.id),
+				line = refLineNow(f.axis) || (at && { o: vec3(...at.o), v: vec3(...at.v) });
 			if (!line) return setHandles([]);
 			({ o: O, v: D } = line);
 		} else {
@@ -16239,7 +16327,9 @@ profileTool({
 				    ? 'Sketch Y axis'
 				    : f.axis.k === 'world'
 				      ? escapeHtml(axisName(f.axis.axis))
-				      : `${featById(f.axis.sk || f.sketch)?.name || 'Sketch'} line`,
+				      : f.axis.body
+				        ? escapeHtml(refName(f.axis))
+				        : `${featById(f.axis.sk || f.sketch)?.name || 'Sketch'} line`,
 			nm = f.sketch ? featById(f.sketch)?.name || '?' : null,
 			profs = [
 				...f.pts.map((_, i) => `${nm} · profile ${i + 1}`),
@@ -16257,7 +16347,7 @@ profileTool({
 				`<div data-a="box-axis"><div class="selbox${this.curBox() === 'axis' ? ' active' : ''}">` +
 					(ax
 						? `<div class="it"><span>${ax}</span><span class="x" data-a="clr-axis">×</span></div>`
-						: '<div class="ph">Click here, then a straight line or an origin axis</div>') +
+						: '<div class="ph">Click here, then a sketch line, an edge or an origin axis</div>') +
 					'</div></div>'
 			);
 		// directions as in Extrude: one side, symmetric, two sides
@@ -16876,11 +16966,12 @@ featureTool({
 	label: 'Loft',
 	icon: ICONS.loft,
 	key: 'o',
-	hintText: 'Loft: click closed profiles (or sketches in the model tree) in two or more sketches, in order',
-	// selected profiles start the sections (in the order they were selected)
+	hintText: 'Loft: click closed profiles of sketches (or sketches in the model tree) and flat faces, two or more, in order',
+	// selected profiles and flat faces start the sections (in the order they were selected)
 	prefill(f) {
 		app.sel.forEach(x => {
 			if (x.k === 'region') f.profs.push({ sk: x.sk, p: x.p });
+			else if (x.k === 'face' && flatPick(x)) f.profs.push(faceSigOf(bodyById(x.body), x.fi));
 			else if (x.k === 'sketch') this.pickSketch(x.sk);
 		});
 	},
@@ -16908,26 +16999,40 @@ featureTool({
 			target: 'auto'
 		};
 	},
+	// sketch profiles and curves first; then flat faces of the bodies before this feature
 	pick() {
-		return pickRegions();
+		const it = pickRegions();
+		return it && (it.k === 'region' || it.k === 'skent') ? it : facePicking.pick();
 	},
+	// clicked again, a section is dropped
 	onPick(it) {
 		if (it.k === 'skent') it = curveRegion(it); // a clicked curve selects the region it bounds
-		if (it?.k !== 'region') return;
-		const f = this.f,
-			k = regionKey(it);
-		const i = f.profs.findIndex(x => x.sk === it.sk && regionKey(x) === k);
-		i >= 0 ? f.profs.splice(i, 1) : f.profs.push({ sk: it.sk, p: it.p });
+		if (!it) return;
+		const f = this.f;
+		let x, i;
+		if (it.k === 'face') {
+			if (!flatPick(it, true)) return hint('Only flat faces can be sections');
+			x = faceSigOf(bodyById(it.body, true), it.fi);
+			i = f.profs.findIndex(y => y.body === x.body && sameFace(y, x));
+		} else {
+			const k = regionKey(it);
+			x = { sk: it.sk, p: it.p };
+			i = f.profs.findIndex(y => y.sk === it.sk && regionKey(y) === k);
+		}
+		i >= 0 ? f.profs.splice(i, 1) : f.profs.push(x);
+		// a join goes to the body of the first face picked, not to the last one
+		if (f.op === 'join' && (f.target || 'auto') === 'auto') f.target = f.profs.find(y => y.body)?.body || 'auto';
 	},
 	remove(i) {
 		this.f.profs.splice(i, 1);
 	},
 	extraHi() {
 		const f = this.f;
-		return f ? f.profs.map(x => [{ k: 'region', sk: x.sk, p: x.p }, COLORS.sel]) : [];
+		return f ? f.profs.map(x => (x.body ? faceHi(x) : [{ k: 'region', sk: x.sk, p: x.p }, COLORS.sel])).filter(Boolean) : [];
 	},
+	onBuilt: refreshHi,
 	validate(f) {
-		return f.profs.length < 2 ? 'Pick sections in at least two sketches' : null;
+		return f.profs.length < 2 ? 'Pick at least two sections' : null;
 	},
 	panel() {
 		const f = this.f;
@@ -16936,8 +17041,8 @@ featureTool({
 			ui.sec(
 				'Sections',
 				ui.box(
-					f.profs.map((x, i) => (featById(x.sk)?.name || '?') + ' · ' + (i + 1)),
-					'Click closed regions of sketches',
+					f.profs.map((x, i) => (x.body ? `Face of ${bodyById(x.body, true)?.name || bodyById(x.body)?.name || 'a body'}` : featById(x.sk)?.name || '?') + ' · ' + (i + 1)),
+					'Click closed regions of sketches, or flat faces',
 					f.profs.length < 2
 				)
 			) +
@@ -19963,9 +20068,7 @@ const ACTIONS = {
 	},
 	new: () => {
 		if (unsaved() && !ask.ok) return ask('Discard the current model?', ACTIONS.new);
-		if (app.mode === 'sketch') exitSketchCommon();
-		app.edit = null;
-		setHandles([]);
+		leaveDoc();
 		app.doc = { name: 'Untitled', feats: [], roll: null, seq: 0 };
 		$('doc-name').value = 'Untitled';
 		app.undo = [];
@@ -20667,10 +20770,12 @@ function featureProblem(f) {
 		case 'sweep':
 			if (f.sketch != null && typeof f.sketch !== 'string') return 'bad sketch reference';
 			if (!Array.isArray(f.pts) || !f.pts.every(pt2)) return 'bad profile picks';
+			if (f.taper != null && !num(+f.taper)) return 'bad loft angle';
 			if (f.type === 'extrude' && !(num(f.len) && (f.len2 == null || num(f.len2))))
 				return 'bad distance';
 			if (f.type === 'revolve' && !(num(f.angle) && typeof f.axis?.k === 'string'))
 				return 'bad angle or axis';
+			if (f.type === 'revolve' && ['edge', 'face'].includes(f.axis.k) && !refSound(f.axis)) return 'bad axis';
 			if (f.faces != null && !(Array.isArray(f.faces) && f.faces.every(x => x && xyz(x.c) && xyz(x.n))))
 				return 'bad face picks';
 			if (f.type === 'sweep' &&
@@ -20678,7 +20783,7 @@ function featureProblem(f) {
 				return 'bad path';
 			return null;
 		case 'loft':
-			if (!Array.isArray(f.profs) || !f.profs.every(x => typeof x.sk === 'string' && pt2(x.p)))
+			if (!Array.isArray(f.profs) || !f.profs.every(x => (typeof x?.body === 'string' ? xyz(x.c) && xyz(x.n) : typeof x?.sk === 'string' && pt2(x.p))))
 				return 'bad section picks';
 			return null;
 		case 'boolean':
@@ -20797,8 +20902,8 @@ function openFileObj(file) {
 }
 const STEP_MAX = 50 * 1024 * 1024; // bytes of STEP files one document may hold
 // Read a STEP file, then use({ key, text, name, count }), count: 'n bodies'. The kernel reads it first, so a file
-// it can't read leaves the model as it is
-async function readStepFile(file, verb, use) {
+// it can't read leaves the model as it is. wanted(): whether it still is when that is done
+async function readStepFile(file, verb, use, wanted) {
 	if (!/\.(step|stp)$/i.test(file.name)) return hint(`${file.name}: not a STEP file`);
 	if (file.size > STEP_MAX) return hint('File too large');
 	if (!app.kernel.ready) return hint('STEP files need the geometry kernel, which has not loaded');
@@ -20812,26 +20917,34 @@ async function readStepFile(file, verb, use) {
 		const key = Date.now().toString(36) + Math.random().toString(36).slice(2, 8), // unlike any other document's
 			n = await kernelCall(K, { type: 'readstep', key, text });
 		K.busy = false;
-		use({ key, text, name: file.name.replace(/\.\w+$/, ''), count: `${n} ${n === 1 ? 'body' : 'bodies'}` });
+		if (wanted()) use({ key, text, name: file.name.replace(/\.\w+$/, ''), count: `${n} ${n === 1 ? 'body' : 'bodies'}` });
 	} catch (e) {
 		K.busy = false;
-		hint(`${file.name}: ${friendlyKernelErr(e.message)}`);
+		if (wanted()) hint(`${file.name}: ${friendlyKernelErr(e.message)}`);
 	}
 	pumpKernel(K);
 	showBusy();
 }
 // open a STEP file as a new document
-const openStep = file =>
-	readStepFile(file, 'Opening', ({ key, text, name, count }) =>
-		openDoc(
-			{ name, feats: [{ id: 'f1', type: 'import', name, file: key }], roll: null, seq: 1, files: { [key]: text } },
-			null,
-			`Opened ${file.name}: ${count}`
-		)
+function openStep(file) {
+	const doc = app.docNo,
+		mine = ++app.openNo;
+	return readStepFile(
+		file,
+		'Opening',
+		({ key, text, name, count }) =>
+			openDoc(
+				{ name, feats: [{ id: 'f1', type: 'import', name, file: key }], roll: null, seq: 1, files: { [key]: text } },
+				null,
+				`Opened ${file.name}: ${count}`
+			),
+		() => app.docNo === doc && app.openNo === mine
 	);
+}
 // add a STEP file's bodies to the current model, as a step at the history marker
-const importStep = file =>
-	readStepFile(file, 'Importing', ({ key, text, name, count }) => {
+function importStep(file) {
+	const doc = app.docNo;
+	const add = ({ key, text, name, count }) => {
 		const held = stepFilesUsed().reduce((n, [, t]) => n + t.length, 0);
 		if (held + text.length > STEP_MAX) throw new Error('this model already holds too much STEP data');
 		if (app.mode === 'sketch') finishSketch();
@@ -20846,7 +20959,9 @@ const importStep = file =>
 		app.opening = { msg: `Imported ${file.name}: ${count}` };
 		hint('Building the model…');
 		docChanged();
-	});
+	};
+	return readStepFile(file, 'Importing', add, () => app.docNo === doc);
+}
 // the document's STEP files a feature still uses: [[key, text]]
 const stepFilesUsed = () =>
 	Object.entries(app.doc.files || {}).filter(([k]) => app.doc.feats.some(f => f.file === k));
@@ -20903,10 +21018,25 @@ function openText(txt, fileName = 'Untitled') {
 	);
 }
 // show a document, then the message msg; on any problem the current one is kept and an error thrown
-function openDoc(doc, units, msg) {
+// The document open now makes way for another: whatever was being drawn or edited ends, and its bodies go at once. A
+// kernel can be busy with them for a while yet: what it still builds or reads for this document is dropped (docNo).
+function leaveDoc() {
+	app.docNo++;
+	app.opening = null;
 	if (app.mode === 'sketch') exitSketchCommon();
 	app.edit = null;
 	setHandles([]);
+	showToolPreview(null);
+	for (const K of app.kernels) {
+		const { built } = K;
+		built.bodies = reuseBodies(built.bodies, [], false, K.gBodies);
+		if (built.pick) reuseBodies(built.pick, [], true, K.gPick);
+		built.pick = null;
+		built.planes.clear();
+	}
+}
+function openDoc(doc, units, msg) {
+	leaveDoc();
 	const before = {
 		doc: app.doc,
 		units: $('pref-units').value,
@@ -20928,8 +21058,6 @@ function openDoc(doc, units, msg) {
 		docChanged();
 		flushRefresh(); // draw now, so a problem shows up here and not later
 	};
-	// the old bodies go now: a large model takes a while to build, and they would pass for it
-	app.kernels.forEach(K => (K.built.bodies = reuseBodies(K.built.bodies, [], false, K.gBodies)));
 	try {
 		use(doc, units, [], [], false, []);
 	} catch (e) {
