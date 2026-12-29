@@ -9560,6 +9560,9 @@ function renderSketches() {
 //  PICKING · what's under the mouse, highlights, drag handles, screen labels
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+// a face's kind of surface in words (kernels report Open Cascade's names, which spell one the French way)
+const surfaceName = f => (f.t || '').toLowerCase().replace('cylindre', 'cylinder');
+
 // ── model picking ───────────────────────────────────────────────
 // o.filters: what the tool can pick; the Select bar's filters limit it further (a kind switched off there
 // is never picked, in any tool). pickModel.blocked lists kinds the tool wanted but the bar has off.
@@ -15113,7 +15116,7 @@ function itemProps(it) {
 	}
 	if (it.k === 'face' && b) {
 		const f = b.data.faces[it.fi];
-		rows.push(['Surface', (f.t || '').toLowerCase()], faceAreaRow(b, it.fi));
+		rows.push(['Surface', surfaceName(f)], faceAreaRow(b, it.fi));
 		if (f.t === 'PLANE') rows.push(['Normal', f.n.map(x => +x.toFixed(3)).join(', ')]);
 	}
 	if (it.k === 'body' && b) {
@@ -16691,7 +16694,7 @@ featureTool({
 		let h = ui.sec(
 			'Faces to remove',
 			ui.box(
-				f.faces.map((x, i) => `Face ${i + 1} (${(x.t || '').toLowerCase()})`),
+				f.faces.map((x, i) => `Face ${i + 1} (${surfaceName(x)})`),
 				'Click faces on the model',
 				!f.faces.length
 			)
@@ -16888,7 +16891,7 @@ featureTool({
 			ui.sec(
 				'Faces to delete',
 				ui.box(
-					f.faces.map((x, i) => `Face ${i + 1} (${(x.t || '').toLowerCase()})`),
+					f.faces.map((x, i) => `Face ${i + 1} (${surfaceName(x)})`),
 					'Click faces on the model',
 					!f.faces.length
 				)
