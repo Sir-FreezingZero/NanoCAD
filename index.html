@@ -2664,7 +2664,8 @@ function setPhoneLayout(on) {
    "Position holes…" opens that sketch to dimension / constrain the points — the holes follow.
    Fillet / Chamfer pick the whole tangent chain of a clicked edge (switch off "Tangent chain" for single edges).
    Delete Face takes faces off a body and lets the faces around close the gap; a click takes one face, or the whole
-   hole, pocket or boss with "Whole hole, pocket or boss" switched on.
+   hole, pocket or boss with "Whole hole, pocket or boss" switched on; "Select tangent faces" adds all that run on
+   smoothly from it.
    Points snapped to body corners, edge midpoints or centres (and projected edges) stay on the body
    when earlier features change.
    Mirror and the sketch pattern tools act on the curves you click while they are active
@@ -4569,7 +4570,8 @@ async (files, sources) => {
  *     sweep     { sketch, pts, path: {sk, ent}, op, target } · loft { profs: [{sk, p} or face reference], ruled, op, target }
  *     fillet / chamfer  { edges: [edge reference], r / d, chain: tangent chain on }
  *     shell     { faces: [face reference], t: thickness, out: grow outwards }
- *     delface   { faces: [face reference], whole: a click takes the whole hole, pocket or boss }
+ *     delface   { faces: [face reference], whole: a click takes the whole hole, pocket or boss,
+ *                 tangent: and the faces that run on smoothly }
  *     hole      { pts: [{sk, p: sketch point id}], htype: 'simple'|'cbore'|'csink', d, depth, through,
  *                 cbd cbdepth (counterbore) · csd csang (countersink), flip, target; faces: older files }
  *   sketch data { seq, pts: [point], ents: [entity], cons: [constraint] }
@@ -16816,6 +16818,16 @@ function isStep(b, fi) {
 		centres[0].distanceTo(centres[1]) < 1e-2 * pointsOf(b.data.edges[loops[0][0]].pts)[0].distanceTo(centres[0])
 	);
 }
+// the faces reached from a face from one to the next, over the edges where over(face, next face, edge)
+function followFaces(b, fi, over) {
+	const { sides, loops } = faceNet(b),
+		found = new Set([fi]);
+	for (const f of found) // (goes on to those added meanwhile)
+		for (const e of loops[f].flat()) for (const g of sides[e]) if (!found.has(g) && over(f, g, e)) found.add(g);
+	return [...found];
+}
+// the faces that run on smoothly from a face, and from those in turn
+const tangentFaces = (b, fi) => followFaces(b, fi, (f, g, e) => faceNet(b).bends[e] === 0);
 // The whole hole, pocket or boss a face belongs to. Three ways to follow the body from the face give a group of faces:
 // over every edge, but not onto a face the group opens in or stands on (but over the step of a counterbored hole); over
 // edges that go in, as those of a pocket do; over edges that stand out, as those of a boss do. The group that meets the
@@ -16823,14 +16835,8 @@ function isStep(b, fi) {
 // The face alone counts too, but has to meet fewer by more than one: a wall of a pocket is hardly ever meant alone.
 function featureFaces(b, fi) {
 	const { sides, loops, bends } = faceNet(b),
-		all = b.data.faces.length;
-	const follow = over => {
-		const found = [fi];
-		for (const f of found)
-			for (const e of loops[f].flat())
-				for (const g of sides[e]) if (!found.includes(g) && over(f, g, e)) found.push(g);
-		return found;
-	};
+		all = b.data.faces.length,
+		follow = over => followFaces(b, fi, over);
 	const size = fs => {
 			const box = new THREE.Box3();
 			for (const f of fs) for (const e of loops[f].flat()) box.union(edgeBox(b, e));
@@ -16856,9 +16862,9 @@ featureTool({
 	key: null,
 	hintText: 'Delete Face: click all faces of a hole, pocket, boss or fillet; the faces around close the gap',
 	...facePicking,
-	fields: { whole: 'bool' },
+	fields: { whole: 'bool', tangent: 'bool' },
 	make() {
-		return { id: newFeatureId(), type: 'delface', name: nextName('delface'), faces: [], whole: false };
+		return { id: newFeatureId(), type: 'delface', name: nextName('delface'), faces: [], whole: false, tangent: false };
 	},
 	// (the faces selected before)
 	prefill(f) {
@@ -16871,7 +16877,8 @@ featureTool({
 		if (!b?.data.faces[fi]) return;
 		if (f.faces.length && f.faces[0].body !== b.id) f.faces = [];
 		const at = sg => f.faces.findIndex(x => sameFace(x, sg)),
-			sigs = (f.whole ? [fi, ...featureFaces(b, fi).filter(i => i !== fi)] : [fi]).map(i => faceSigOf(b, i)),
+			clicked = new Set([fi, ...(f.whole ? featureFaces(b, fi) : []), ...(f.tangent ? tangentFaces(b, fi) : [])]),
+			sigs = [...clicked].map(i => faceSigOf(b, i)),
 			drop = sigs.every(sg => at(sg) >= 0); // (of a feature picked in part, a click takes the rest)
 		for (const sg of sigs) {
 			const i = at(sg);
@@ -16895,7 +16902,7 @@ featureTool({
 					'Click faces on the model',
 					!f.faces.length
 				)
-			) + ui.chk('whole', 'Whole hole, pocket or boss', f.whole)
+			) + ui.chk('whole', 'Whole hole, pocket or boss', f.whole) + ui.chk('tangent', 'Select tangent faces', f.tangent)
 		);
 	}
 });
