@@ -2663,8 +2663,8 @@ function setPhoneLayout(on) {
    Hole: each click on a flat face puts a sketch point there and drills it (simple, counterbore or countersink);
    "Position holes…" opens that sketch to dimension / constrain the points — the holes follow.
    Fillet / Chamfer pick the whole tangent chain of a clicked edge (switch off "Tangent chain" for single edges).
-   Delete Face takes faces off a body and lets the faces around close the gap; a click takes the whole hole, pocket or
-   boss (switch off "Whole hole, pocket or boss" for single faces).
+   Delete Face takes faces off a body and lets the faces around close the gap; a click takes one face, or the whole
+   hole, pocket or boss with "Whole hole, pocket or boss" switched on.
    Points snapped to body corners, edge midpoints or centres (and projected edges) stay on the body
    when earlier features change.
    Mirror and the sketch pattern tools act on the curves you click while they are active
@@ -16851,11 +16851,11 @@ featureTool({
 	label: 'Delete Face',
 	icon: ICONS.delface,
 	key: null,
-	hintText: 'Delete Face: click a hole, pocket, boss or fillet; the faces around close the gap',
+	hintText: 'Delete Face: click all faces of a hole, pocket, boss or fillet; the faces around close the gap',
 	...facePicking,
 	fields: { whole: 'bool' },
 	make() {
-		return { id: newFeatureId(), type: 'delface', name: nextName('delface'), faces: [], whole: true };
+		return { id: newFeatureId(), type: 'delface', name: nextName('delface'), faces: [], whole: false };
 	},
 	// (the faces selected before)
 	prefill(f) {
@@ -16868,8 +16868,8 @@ featureTool({
 		if (!b?.data.faces[fi]) return;
 		if (f.faces.length && f.faces[0].body !== b.id) f.faces = [];
 		const at = sg => f.faces.findIndex(x => sameFace(x, sg)),
-			sigs = (f.whole !== false ? [fi, ...featureFaces(b, fi).filter(i => i !== fi)] : [fi]).map(i => faceSigOf(b, i)),
-			drop = at(sigs[0]) >= 0;
+			sigs = (f.whole ? [fi, ...featureFaces(b, fi).filter(i => i !== fi)] : [fi]).map(i => faceSigOf(b, i)),
+			drop = sigs.every(sg => at(sg) >= 0); // (of a feature picked in part, a click takes the rest)
 		for (const sg of sigs) {
 			const i = at(sg);
 			if (drop && i >= 0) f.faces.splice(i, 1);
@@ -16892,7 +16892,7 @@ featureTool({
 					'Click faces on the model',
 					!f.faces.length
 				)
-			) + ui.chk('whole', 'Whole hole, pocket or boss', f.whole !== false)
+			) + ui.chk('whole', 'Whole hole, pocket or boss', f.whole)
 		);
 	}
 });
