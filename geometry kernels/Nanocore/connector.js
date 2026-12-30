@@ -97,6 +97,9 @@ nanocadKernel('Nanocore', {
             return solids.length === 1 ? solids[0] : k.compound(solids);
         };
 
+        // Several documents can be open, each with its shapes: the kernel may use up to 1 GB (its own limit, 256 MB, already
+        // stops at half of that while its largest table has to double)
+        k.setMemoryCap(2 ** 30);
         let limit = 128e6; // bytes in use before old shapes are dropped
         return {
             version: k.version,

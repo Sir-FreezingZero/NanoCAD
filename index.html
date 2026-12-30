@@ -457,16 +457,63 @@ body {
   color: var(--text);
 }
 
-/* the open document: a small tab, left-aligned after undo / redo */
+/* the open documents: small tabs, left-aligned after undo / redo; those that do not fit are scrolled to */
+.doc-tabs {
+  display: flex;
+  gap: var(--g1);
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
 .doc-tab {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 6px;
   height: 24px;
-  padding: 0 4px 0 6px;
+  padding: 0 2px 0 6px;
   border: 1px solid var(--border);
   border-radius: 5px;
+  color: var(--text2);
+}
+
+.doc-tab.on {
+  border-color: var(--border-hi);
   background: var(--bg2);
+}
+
+.doc-tab:not(.on):hover {
+  background: var(--bg-hover);
+}
+
+/* the name of a document that is not shown */
+.doc-go {
+  max-width: 130px;
+  overflow: hidden;
+  height: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-x {
+  padding: 0 5px;
+  border-radius: var(--r);
+  color: var(--text2);
+  line-height: 18px;
+}
+
+.doc-x:hover {
+  background: var(--bg-hover);
+  color: var(--err);
+}
+
+.doc-new {
+  margin-left: var(--g1);
+}
+
+.doc-menu {
+  display: none;
 }
 
 .doc-dot {
@@ -509,7 +556,7 @@ body {
 
 /* document name: reads as plain text until hovered or edited */
 .docname {
-  width: 160px;
+  width: 130px;
   padding: 2px var(--g1);
   border: 1px solid transparent;
   border-radius: var(--r);
@@ -2250,7 +2297,14 @@ body { font-size: 12px; }
 .ab-btn { align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; }
 .ab-btn svg { width: 19px; height: 19px; }
 .appbar-fill { display: none; }
-.doc-tab { flex: 1; min-width: 0; height: 28px; margin-left: 4px; gap: 5px; }
+.doc-tabs { flex: 1; margin-left: 4px; }
+.doc-tab { height: 28px; gap: 5px; padding-right: 0; }
+.doc-tab.on { flex: none; width: 100%; }
+.doc-tabs .doc-tab.on:not(:only-child) { width: calc(100% - 18px); } /* the next one shows its edge */
+.doc-go { max-width: 80px; }
+.doc-x { padding: 0 8px; font-size: 15px; line-height: 26px; }
+.doc-new { display: none; } /* File › New */
+.doc-menu { display: block; }
 .docname { flex: 1; width: 100%; min-width: 0; height: 100%; padding: 0 2px; font-size: 13px; text-overflow: ellipsis; }
 .appbar .dropdown { position: fixed; top: calc(40px + env(safe-area-inset-top)); right: 6px; left: 6px; max-height: 70dvh; overflow-y: auto; }
 
@@ -2355,7 +2409,10 @@ function setPhoneLayout(on) {
    <button class="menu-item" data-act="new"><svg class="mi-ic" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z M14 3v4h4 M12 11v6 M9 14h6"/></svg>New</button>
    <button class="menu-item" data-act="open"><svg class="mi-ic" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg>Open… <kbd>Ctrl+O</kbd></button>
    <button class="menu-item" data-act="import" title="Adds the file's bodies to this model"><svg class="mi-ic" viewBox="0 0 24 24"><path d="M12 4v11 M8 11l4 4 4-4 M5 14v6h14v-6"/></svg>Import STEP…</button>
+   <button class="menu-item" data-act="close"><svg class="mi-ic" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z M14 3v4h4 M9.5 11.5l5 5 M14.5 11.5l-5 5"/></svg>Close</button>
    <button class="menu-item" data-act="save"><svg class="mi-ic" viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z M8 4v5h7V4 M8 20v-6h8v6"/></svg>Save .nano <kbd>Ctrl+S</kbd></button>
+   <!-- the open documents, when there are several (drawTabs); for the phone layout, where the tabs have little room -->
+   <div id="doc-menu" class="doc-menu"></div>
    <div class="menu-sep"></div>
    <div class="menu-hd">Export</div>
    <button class="menu-item" data-act="step"><svg class="mi-ic" viewBox="0 0 24 24"><path d="M12 15V4 M8 8l4-4 4 4 M5 14v6h14v-6"/></svg>STEP <kbd>CAD exchange</kbd></button>
@@ -2389,8 +2446,10 @@ function setPhoneLayout(on) {
   <button class="ab-btn" data-act="undo" aria-label="Undo (Ctrl+Z)" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5 M4 9h10a5 5 0 0 1 0 10h-3"/></svg></button>
   <button class="ab-btn" data-act="redo" aria-label="Redo (Ctrl+Y)" title="Redo (Ctrl+Y)"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5 M20 9H10a5 5 0 0 0 0 10h3"/></svg></button>
   <div class="appbar-sep"></div>
-  <!-- the open document, as a tab: its name (click to rename) and a dot while it has unsaved changes -->
-  <div class="doc-tab"><span id="doc-dot" class="doc-dot" title="No changes"></span><input id="doc-name" class="docname" value="Untitled" title="Document name (click to rename)"></div>
+  <!-- the open documents, a tab each (drawTabs adds the others): the name (of the one shown: click to rename) and a dot
+       while it has unsaved changes -->
+  <div id="doc-tabs" class="doc-tabs"><div id="doc-tab" class="doc-tab on"><span id="doc-dot" class="doc-dot" title="No changes"></span><input id="doc-name" class="docname" value="Untitled" title="Document name (click to rename)"><button class="doc-x" title="Close" aria-label="Close this document">×</button></div></div>
+  <button class="ab-btn doc-new" data-act="new" aria-label="New document" title="New document"><svg viewBox="0 0 24 24"><path d="M12 5v14 M5 12h14"/></svg></button>
   <div class="appbar-fill"></div>
   <button id="ab-units" class="ab-units mob-hide" data-act="prefs-units" title="Units (Preferences)">mm</button>
   <button class="ab-btn mob-hide" data-act="help" aria-label="Mouse &amp; Keys" title="Mouse &amp; Keys"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18z M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7 M12 17h.01"/></svg></button>
@@ -2739,7 +2798,26 @@ function setPhoneLayout(on) {
 //   tidy(holders) (drop all shapes but these; may replace each holder's .shape)
 // Anything that fails throws an Error; the feature then shows it and the history goes on without it.
 let kernel = null;
-const cache = []; // per feature index: {key, bodies:[{id, name, shape, ver}], st, planes}
+// Several documents can be open. What was made for each is kept, by its number, so that going back to one costs little:
+// cache: per feature index { key, bodies: [{ id, name, shape, ver }], st, planes }; faceSolids: see keepFaceSolid;
+// files: its STEP files (key → text); bodies: as last built; meshQ: the smoothness they were last meshed with
+const docs = new Map();
+const newDoc = () => ({ cache: [], faceSolids: new Map(), files: {}, bodies: [], meshQ: 1 });
+let doc = newDoc(); // the one worked on
+function useDoc(no) {
+	if (!docs.has(no)) docs.set(no, newDoc());
+	doc = docs.get(no);
+}
+// forget what is not in the documents that are open: [{ no, files: its STEP files' keys }]
+function closeDocs(open) {
+	for (const [no, d] of docs) {
+		if (open.some(o => o.no === no)) continue;
+		for (const c of d.cache) if (c.bodies) freeBodies(c.bodies);
+		for (const x of d.faceSolids.values()) free(x.shape);
+		docs.delete(no);
+	}
+	for (const k of [...stepParts.keys()]) if (!open.some(o => o.files.includes(k))) freeParts(k);
+}
 // every body carries ver, a number that changes whenever an operation replaces its shape;
 // the page reports the versions it already shows, and those bodies are not meshed or sent again
 let shapeVer = 0;
@@ -2747,7 +2825,6 @@ const setShape = (b, shape) => {
 	b.shape = shape;
 	b.ver = ++shapeVer;
 };
-let finalBodies = [];
 let planes = {}; // sketch or construction plane id -> basis {o,x,y,n}, construction axis id -> line {o,v}, as resolved in this build
 // 3D vector helpers on [x, y, z] arrays
 const add3 = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -3106,11 +3183,10 @@ function profileFaces(bodies, sigs) {
 }
 // solids of extrudes and revolves made from faces, by feature id, each as { shape }: what a later feature
 // mirror / pattern copies
-const faceSolids = new Map();
 function keepFaceSolid(f, shape) {
-	const old = faceSolids.get(f.id);
+	const old = doc.faceSolids.get(f.id);
 	if (old) free(old.shape);
-	faceSolids.set(f.id, { shape: copyOf(shape) });
+	doc.faceSolids.set(f.id, { shape: copyOf(shape) });
 }
 // An extrude over its length: make(start, length) gives the straight solid, from start along n. With a loft angle
 // (f.taper) its walls lean out from the profile's plane through o, both ways if it runs both ways.
@@ -3158,7 +3234,7 @@ function featureSolid(f, bodies) {
 		// copies the solid kept here.
 		if (faces.length) {
 			if (!bodies) {
-				const kept = faceSolids.get(f.id);
+				const kept = doc.faceSolids.get(f.id);
 				if (!kept) throw new Error('Extruded faces not found');
 				return copyOf(kept.shape);
 			}
@@ -3191,7 +3267,7 @@ function featureSolid(f, bodies) {
 		// before this feature. A feature mirror / pattern made later copies the solid kept here.
 		if (f.faces.length) {
 			if (!bodies) {
-				const kept = faceSolids.get(f.id);
+				const kept = doc.faceSolids.get(f.id);
 				if (!kept) throw new Error('Revolved faces not found');
 				return copyOf(kept.shape);
 			}
@@ -3221,7 +3297,7 @@ function featureSolid(f, bodies) {
 		// flat faces of bodies as sections: as for an extrude
 		const faces = f.sections.some(s => s.face);
 		if (faces && !bodies) {
-			const kept = faceSolids.get(f.id);
+			const kept = doc.faceSolids.get(f.id);
 			if (!kept) throw new Error('Lofted faces not found');
 			return copyOf(kept.shape);
 		}
@@ -3664,7 +3740,6 @@ function booleanBodies(bodies, f, warn) {
 }
 // STEP files of the document (key → text) and their parts once read (key → { solids: [{ shape }], note }); reading is the
 // slow step, so it is done once per file
-let stepFiles = {};
 const stepParts = new Map();
 const freeParts = key => {
 	stepParts.get(key)?.solids.forEach(x => free(x.shape));
@@ -3732,7 +3807,7 @@ function applyFeature(bodies, f) {
 	} else if (f.kind === 'move') {
 		moveBodies(bodies, f, warn);
 	} else if (f.kind === 'import') {
-		const { solids, sheet, note } = readStep(f.file, stepFiles[f.file]),
+		const { solids, sheet, note } = readStep(f.file, doc.files[f.file]),
 			parts = solids.length - (sheet ? 1 : 0);
 		solids.forEach((x, i) =>
 			bodies.push({
@@ -3893,11 +3968,10 @@ function applyFeature(bodies, f) {
 }
 
 // ── meshing for display ──────────────────────────────────────────
-let meshQ = 1, // model smoothness preference: > 1 coarser, < 1 finer
-	lastMeshQ = 1; // the one the last build meshed with
+let meshQ = 1; // model smoothness preference: > 1 coarser, < 1 finer
 function meshBody(b, tol) {
 	const angle = Math.min(0.6, 0.2 * meshQ),
-		{ lines, ...mesh } = kernel.mesh(b.shape, tol, angle, meshQ !== lastMeshQ);
+		{ lines, ...mesh } = kernel.mesh(b.shape, tol, angle, meshQ !== doc.meshQ);
 	const faces = facesOf(b.shape).map(({ c, n, t, out }) => ({ c, n, t, out }));
 	const done = new Set(mesh.groups.map(g => g.f)),
 		holes = faces.filter((_, i) => !done.has(i)).length;
@@ -4003,11 +4077,9 @@ const CHECK = 4;
 function build(msg) {
 	const { feats, pickIndex, have, havePick } = msg;
 	meshQ = msg.meshQ || 1;
-	// sent only when another document is open: parts of files it doesn't use are freed
-	if (msg.files) {
-		stepFiles = msg.files;
-		for (const k of [...stepParts.keys()]) if (!stepFiles[k]) freeParts(k);
-	}
+	if (msg.files) doc.files = msg.files; // sent only when they are new to us
+	closeDocs(msg.open);
+	const { cache } = doc;
 	// cache key of step i = every feature up to and including i; reuse the unchanged prefix
 	const keys = [];
 	let key = '';
@@ -4065,13 +4137,11 @@ function build(msg) {
 			freeBodies(cache[k].bodies);
 			delete cache[k].bodies;
 		}
-	finalBodies = bodies;
+	doc.bodies = bodies;
 	undrawn.clear();
 	const ms = st.reduce((sum, s) => sum + s.ms, 0); // modelling time of the whole history, cached steps included
 	kernel.tidy?.([
-		...bodies,
-		...cache.flatMap(c => c.bodies || []),
-		...faceSolids.values(),
+		...[...docs.values()].flatMap(d => [...d.bodies, ...d.cache.flatMap(c => c.bodies || []), ...d.faceSolids.values()]),
 		...[...stepParts.values()].flatMap(p => p.solids)
 	]);
 	const out = { type: 'built', id: msg.id, status: st, bodies: outBodies(bodies, have), planes, refs: refPos, ms };
@@ -4086,14 +4156,14 @@ function build(msg) {
 		out.pick = outBodies(pb, havePick);
 		trans = trans.concat(transferables(out.pick));
 	}
-	lastMeshQ = meshQ;
+	doc.meshQ = meshQ;
 	out.undrawn = [...undrawn];
 	postMessage(out, trans);
 }
 
 // STEP file of the final bodies (only those listed in msg.ids, when given: the visible ones)
 async function exportSTEP(msg) {
-	const bs = msg.ids ? finalBodies.filter(b => msg.ids.includes(b.id)) : finalBodies;
+	const bs = msg.ids ? doc.bodies.filter(b => msg.ids.includes(b.id)) : doc.bodies;
 	if (!bs.length) throw new Error('Nothing to export');
 	const buf = await kernel.writeStep(bs.map(b => ({ shape: b.shape, name: b.name, color: msg.colors?.[b.id] })));
 	postMessage({ type: 'step', id: msg.id, buf }, [buf]);
@@ -4102,7 +4172,7 @@ async function exportSTEP(msg) {
 // Where the bodies ids overlap: for each pair that does, { a, b: their ids, volume, pos, nor, idx: what they share, as a
 // mesh }, or { a, b, err } if the kernel cannot tell. Bodies that only touch share no volume.
 function clashes(msg) {
-	const bs = finalBodies.filter(b => msg.ids.includes(b.id)).map(b => ({ ...b, box: kernel.bounds(b.shape), v: Math.abs(volumeOf(b.shape)) })),
+	const bs = doc.bodies.filter(b => msg.ids.includes(b.id)).map(b => ({ ...b, box: kernel.bounds(b.shape), v: Math.abs(volumeOf(b.shape)) })),
 		list = [];
 	bs.forEach((a, i) => {
 		for (const b of bs.slice(i + 1)) {
@@ -4131,7 +4201,7 @@ function clashes(msg) {
 
 // (key: as the body was sent to the page, so that the answer is not for another state of it)
 function massOf({ id, body, key, face }) {
-	const b = finalBodies.find(b => b.id === body && key.startsWith(b.ver + '@'));
+	const b = doc.bodies.find(b => b.id === body && key.startsWith(b.ver + '@'));
 	postMessage({
 		type: 'mass',
 		id,
@@ -4142,6 +4212,7 @@ function massOf({ id, body, key, face }) {
 onmessage = async ev => {
 	const msg = ev.data;
 	try {
+		if (msg.doc) useDoc(msg.doc);
 		if (msg.type === 'start') {
 			try {
 				kernel = await connect(msg.files, msg.sources);
@@ -6903,6 +6974,13 @@ const worldToSketch = (B, w) => {
 const plMatrix = B => new THREE.Matrix4().makeBasis(B.x, B.y, B.n).setPosition(B.o);
 
 const OCCT = 'Open Cascade';
+// what is on screen of a kernel's last build: display bodies, pick bodies (outlines: whether theirs are drawn), per-feature
+// status, face-sketch planes, where body-linked sketch points are now, modelling time; and the 3D objects
+const newView = () => ({
+	built: { bodies: [], pick: null, outlines: false, status: new Map(), planes: new Map(), refs: {}, ms: 0 },
+	gBodies: new THREE.Group(),
+	gPick: new THREE.Group()
+});
 // a running kernel: its worker with request state, the last build, and the 3D objects of its view
 const newKernel = name => ({
 	name,
@@ -6912,16 +6990,14 @@ const newKernel = name => ({
 	w: null,
 	cb: {}, // callbacks of one-off requests
 	from: '', // 'local' or 'web'
-	files: null, // the document files it was sent
+	sent: new Map(), // the STEP files it was sent, per document (tab)
+	tab: null, // the document the last build was asked for
 	t0: 0, // when the running build was asked for
 	state: 'loading…', // text for the menu and view label; bad: something is wrong
 	bad: false,
 	restarts: [], // times of recent automatic restarts
 	localStatus: new Map(), // errors found before the last build was sent
-	// last build: display bodies, pick bodies, per-feature status, face-sketch planes, where body-linked sketch points are now, modelling time
-	built: { bodies: [], pick: null, status: new Map(), planes: new Map(), refs: {}, ms: 0 },
-	gBodies: new THREE.Group(),
-	gPick: new THREE.Group()
+	...newView()
 });
 // everything drawn for bodies, in every view
 const allBodies = () => app.kernels.flatMap(K => K.built.bodies);
@@ -6979,8 +7055,15 @@ function bodyMenu(id) {
 		});
 	return items;
 }
-// show / hide bodies as set in the model tree
-const showBodies = () => allBodies().forEach(b => (b.group.visible = !app.hiddenBodies.has(b.id)));
+const isShown = b => !app.hiddenBodies.has(b.id);
+// show / hide bodies as set in the model tree; those of the pick view too, if their outlines are shown (outlines)
+const showBodies = () =>
+	app.kernels.forEach(({ built }) => {
+		built.bodies.forEach(b => (b.group.visible = isShown(b)));
+		(built.pick || []).forEach(b => (b.group.visible = built.outlines && isShown(b)));
+	});
+// the bodies that can be picked: those shown; pick: as they were before the feature being edited
+const pickableBodies = pick => ((pick ? app.built.pick : app.built.bodies) || []).filter(isShown);
 // where a face sketch or construction plane is, until the kernels say so (null: forget it)
 const setPlane = (id, basis) =>
 	app.kernels.forEach(K => (basis ? K.built.planes.set(id, basis) : K.built.planes.delete(id)));
@@ -6994,6 +7077,10 @@ function featStatus(id) {
 }
 // all application state
 const app = {
+	// the open documents, a tab each (newTab), and the one shown. What belongs to that one is here in app; the others keep
+	// theirs in their tab (leaveTab, showTab)
+	docTabs: [],
+	docTab: null,
 	doc: { name: 'Untitled', feats: [], roll: null, seq: 0 }, // the document (see DOCUMENT DATA at the top)
 	units: 'mm', // display units; values are always stored in mm
 	grid: 1, // sketch grid spacing (mm)
@@ -7004,8 +7091,6 @@ const app = {
 	// links } plus drawing caches (bref: projected body edges, _view: point display, _grid, _ik/_iv/_rk/_rv: indexes)
 	sk: null,
 	tool: null, // active tool (from TOOLS)
-	docNo: 0, // goes up when another document takes the place of this one: what was begun for the old one is dropped then
-	openNo: 0, // goes up with every STEP file opened: only the last one asked for is shown
 	edit: null, // feature being created / edited: { f, isNew, idx, pre: sketches it made while open (hole points) }
 	sel: [], // selected model items (picks: {k: 'face' | 'edge' | 'vtx' | 'body' | 'plane' | 'axis' | ..., ...})
 	hover: null, // model item under the mouse
@@ -7471,6 +7556,35 @@ controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIG
 controls.zoomToCursor = true;
 controls.screenSpacePanning = true;
 controls.rotateSpeed = 0.8;
+// Turning the view goes about the middle of what is visible, wherever the view has been panned to. The controls turn
+// about their target: the turn they made is given to the target too, about that middle, and the camera goes with it.
+// turn.by: the view is being turned by hand (and not by flyTo); turn.middle: found once for each drag
+const turn = { by: false, middle: null, before: new THREE.Quaternion() };
+controls.addEventListener('start', () => Object.assign(turn, { by: true, middle: null }));
+controls.addEventListener('end', () => (turn.by = false));
+{
+	const update = controls.update.bind(controls);
+	controls.update = (...args) => {
+		turn.before.copy(camera.quaternion);
+		const changed = update(...args);
+		if (turn.by && !turn.before.equals(camera.quaternion)) {
+			turn.middle ||= visibleMiddle();
+			const shift = targetTurned(turn.before, camera.quaternion, turn.middle).sub(controls.target);
+			controls.target.add(shift);
+			camera.position.add(shift);
+		}
+		return changed;
+	};
+}
+// the middle of the visible bodies; without any, of the sketches
+function visibleMiddle() {
+	const box = new THREE.Box3();
+	for (const b of app.built.bodies) if (b.group.visible) box.expandByObject(b.mesh);
+	return (box.isEmpty() ? sceneBox() : box).getCenter(vec3());
+}
+// where the target goes when the view turns from one orientation to another about a point
+const targetTurned = (from, to, about) =>
+	controls.target.clone().sub(about).applyQuaternion(from.clone().invert().premultiply(to)).add(about);
 const hemiLight = new THREE.HemisphereLight(0xffffff, theme('--scene-under'), 1.15); // tinted fill from below
 scene.add(hemiLight);
 // key light is fixed in the world (not camera-attached) so shading — and the shadow it casts —
@@ -7786,12 +7900,14 @@ function flyTo(pos, tgt, dur = 350, zoom = camera.zoom) {
 	};
 	requestRender(); // wake the render loop: the move may come from code (open file, Home), not input
 }
-// look along a direction, keeping the current distance
+// look along a direction, keeping the current distance: the view turns about the middle of what is visible
 function viewDir(dir, dist) {
 	const d = dir.clone().normalize();
 	if (Math.abs(d.z) > 0.9999) d.y -= 1e-3;
-	const D = dist || camera.position.distanceTo(controls.target);
-	flyTo(controls.target.clone().addScaledVector(d.normalize(), D), controls.target.clone());
+	const D = dist || camera.position.distanceTo(controls.target),
+		to = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().lookAt(d, vec3(), camera.up)),
+		target = targetTurned(camera.quaternion, to, visibleMiddle());
+	flyTo(target.clone().addScaledVector(d.normalize(), D), target);
 }
 // bounding box of everything visible (bodies, sketches, active sketch)
 function sceneBox() {
@@ -7989,6 +8105,7 @@ const viewCube = (() => {
 		if (e.button !== 0) return;
 		el.setPointerCapture(e.pointerId);
 		drag = { x: e.clientX, y: e.clientY, moved: false };
+		turn.middle = null;
 	});
 	el.addEventListener('pointermove', e => {
 		if (!drag) return hover(facetAt(e));
@@ -8007,6 +8124,9 @@ const viewCube = (() => {
 			.applyQuaternion(q.setFromAxisAngle(off.clone().cross(Z).normalize(), dy * 0.01));
 		if (Math.abs(tilted.clone().normalize().z) < 0.999) off.copy(tilted);
 		camera.position.copy(controls.target).add(off);
+		turn.by = true;
+		controls.update();
+		turn.by = false;
 	});
 	el.addEventListener('pointerup', e => {
 		if (drag && !drag.moved) {
@@ -8174,6 +8294,7 @@ function pushUndo() {
 function restore(js) {
 	const o = JSON.parse(js);
 	Object.assign(app.doc, o);
+	$('doc-name').value = app.doc.name;
 	clearSel();
 	docChanged();
 }
@@ -8887,8 +9008,8 @@ function setKernels(names, start) {
 	if (old.length && next[active] !== app.kernel) moveSelection(app.kernel.built, next[active].built);
 	old.filter(K => !next.includes(K)).forEach(K => {
 		stopKernel(K);
-		disposeObj(K.gBodies);
-		disposeObj(K.gPick);
+		[K, ...app.docTabs.map(t => t.views.get(K)).filter(Boolean)].forEach(dropView);
+		app.docTabs.forEach(t => t.views.delete(K));
 	});
 	app.kernels = next;
 	app.active = active;
@@ -9067,7 +9188,7 @@ async function startKernel(K) {
 function stopKernel(K, reason = 'Kernel stopped') {
 	K.w?.terminate();
 	Object.values(K.cb).forEach(cb => cb(reason));
-	Object.assign(K, { w: null, cb: {}, ready: false, busy: false, files: null });
+	Object.assign(K, { w: null, cb: {}, ready: false, busy: false, sent: new Map() });
 }
 // a kernel error message for the user: Open Cascade reports most failures only as a meaningless
 // number (an internal address), which is replaced by words
@@ -9136,7 +9257,7 @@ function onKernel(K, m) {
 	else if (m.type === 'crashed') restartKernel(K, m.err);
 	else if (m.type === 'built') {
 		K.busy = false;
-		if (K.docNo === app.docNo) applyBuild(K, m); // (else of a document no longer open)
+		if (K.tab === app.docTab) applyBuild(K, m); // (else of a document that is not shown any more)
 		pumpKernel(K);
 		showBusy();
 	} else if (m.type === 'step' || m.type === 'parts' || m.type === 'clashes' || m.type === 'mass') {
@@ -9172,16 +9293,18 @@ function pumpKernel(K) {
 	const sp = makeSpecs();
 	K.localStatus = sp.local;
 	K.busy = true;
-	K.docNo = app.docNo;
+	K.tab = app.docTab;
 	K.t0 = performance.now();
 	showBusy();
 	// bodies already on screen (display, and pick bodies while editing a fillet / chamfer / shell)
 	const keys = list => Object.fromEntries((list || []).map(b => [b.id, b.key]));
 	// STEP texts can be megabytes: they go only when the kernel doesn't have this document's
 	const files = app.doc.files || NO_FILES,
-		newFiles = K.files !== files;
-	K.files = files;
+		newFiles = K.sent.get(app.docTab) !== files;
+	K.sent = new Map([...K.sent].filter(([t]) => app.docTabs.includes(t))).set(app.docTab, files);
 	K.w.postMessage({
+		doc: app.docTab.no,
+		open: app.docTabs.map(t => ({ no: t.no, files: Object.keys(t.doc.files || {}) })),
 		...(newFiles ? { files } : {}),
 		type: 'build',
 		id: ++requestSeq,
@@ -9199,7 +9322,7 @@ function kernelCall(K, msg) {
 		if (!K.ready) return rej(new Error('Kernel not loaded'));
 		const id = ++requestSeq;
 		K.cb[id] = (e, d) => (e ? rej(new Error(e)) : res(d));
-		K.w.postMessage({ ...msg, id });
+		K.w.postMessage({ doc: app.docTab.no, ...msg, id });
 	});
 }
 // per-feature build results: kernel results plus errors found before sending
@@ -9374,18 +9497,17 @@ function applyBuild(K, m) {
 	// bodies the kernel reports unchanged keep their 3D objects; the rest are rebuilt
 	const had = built.bodies.length > 0;
 	built.bodies = reuseBodies(built.bodies, m.bodies, false, K.gBodies);
-	showBodies();
 	if (active) originForBodies(had);
-	shadowsChanged();
 	if (m.pick) {
 		built.pick = reuseBodies(built.pick || [], m.pick, true, K.gPick);
 		// for these the pick outlines of the bodies would just be clutter over the preview
-		const show = !['extrude', 'revolve', 'loft'].includes(app.edit?.f.type);
-		built.pick.forEach(o => (o.group.visible = show));
+		built.outlines = !['extrude', 'revolve', 'loft'].includes(app.edit?.f.type);
 	} else {
 		(built.pick || []).forEach(o => disposeObj(o.group));
 		built.pick = null;
 	}
+	showBodies();
+	shadowsChanged();
 	dressBodies();
 	drawPaneLabels();
 	renderTree();
@@ -9576,7 +9698,7 @@ function pickModel(o = {}) {
 		f[k] = (want[k] ?? true) && app.filters[k];
 		if (o.filters && want[k] && !app.filters[k]) pickModel.blocked.push(k);
 	}
-	const src = o.pick ? app.built.pick || [] : app.built.bodies.filter(b => b.group.visible);
+	const src = pickableBodies(o.pick);
 	const m = app.mouse,
 		r = ray();
 	// point of a world segment nearest the mouse ray (screen-space lerp is wrong under perspective)
@@ -9738,7 +9860,7 @@ function blockedHint(kinds) {
 let snap3Mark = null;
 function snap3(pick) {
 	if (!app.filters.vertex) return null; // these are points: the Vtx filter governs them
-	const src = pick ? app.built.pick || [] : app.built.bodies.filter(b => b.group.visible),
+	const src = pickableBodies(pick),
 		m = app.mouse,
 		r = ray();
 	const surf = src.length ? raycaster.intersectObjects(src.map(b => b.mesh), false)[0] : null,
@@ -16010,7 +16132,7 @@ profileTool({
 			// arrives, wait — onBuilt runs this again
 			if (!app.built.pick) return;
 			raycaster.set(c.w, n);
-			const meshes = app.built.pick.filter(b => !app.hiddenBodies.has(b.id)).map(b => b.mesh);
+			const meshes = pickableBodies(true).map(b => b.mesh);
 			const hits = raycaster.intersectObjects(meshes, false);
 			if (f.side === 'next') {
 				// skip the face the profile sits on itself (distance ~0)
@@ -20077,21 +20199,14 @@ const ACTIONS = {
 		);
 	},
 	new: () => {
-		if (unsaved() && !ask.ok) return ask('Discard the current model?', ACTIONS.new);
-		leaveDoc();
-		app.doc = { name: 'Untitled', feats: [], roll: null, seq: 0 };
-		$('doc-name').value = 'Untitled';
-		app.undo = [];
-		app.redo = [];
-		app.dirty = false;
-		app.hiddenBodies.clear();
-		app.isolated = null;
-		clearSel();
-		setTool('select');
-		docChanged();
+		if (stillEditing(ACTIONS.new)) return;
+		leaveTab();
+		addTab(newTab(blankDoc()));
+		showTab(app.docTabs.at(-1));
 		hint('New document');
 	},
 	open: () => openFile(),
+	close: () => closeTab(app.docTab),
 	import: () => pickFile('.step,.stp', importStep),
 	save: () => saveFile(),
 	step: () => exportFile('step'),
@@ -20612,6 +20727,7 @@ function markDocDot() {
 $('doc-name').addEventListener('change', e => {
 	app.doc.name = e.target.value.trim() || 'Untitled';
 	e.target.value = app.doc.name;
+	drawTabs();
 });
 $('doc-name').addEventListener('keydown', e => {
 	e.stopPropagation();
@@ -20662,7 +20778,7 @@ async function download(name, data, mime) {
 	return true; // handed to the browser's downloads
 }
 // document name safe for file names
-const safeName = () => (app.doc.name || 'Untitled').replace(/[^\w\-. ]+/g, '_');
+const safeName = (doc = app.doc) => (doc.name || 'Untitled').replace(/[^\w\-. ]+/g, '_');
 // .nano file format version. When the saved data changes shape, raise FILE_VERSION and add an
 // UPGRADES step that turns the previous version's data into the new one, so old files keep opening.
 const FILE_VERSION = 3;
@@ -20871,38 +20987,44 @@ async function saveFile() {
 	// STEP files still used by a feature are saved with it
 	const used = stepFilesUsed();
 	if (used.length) data.doc.files = Object.fromEntries(used);
-	const edits = app.edits; // an edit made while the save dialog is open keeps the model unsaved
+	const { docTab: tab, edits } = app; // an edit made while the save dialog is open keeps the model unsaved
 	if (!(await download(safeName() + '.nano', JSON.stringify(data), 'application/json'))) return;
-	if (app.edits === edits) {
+	if (app.edits === edits && tab !== app.docTab) {
+		tab.dirty = false;
+		drawTabs();
+	} else if (app.edits === edits) {
 		app.dirty = false;
 		justSaved = true;
 		markDocDot();
 	}
-	hint('Saved ' + safeName() + '.nano');
+	hint('Saved ' + safeName(tab.doc) + '.nano');
 }
 // open a .nano or STEP file: from the Open dialog, or dropped on the page
 function openFile() {
 	pickFile('.nano,.json,.step,.stp', openFileObj);
 }
-// the browser's file dialog; use(file) gets the file picked
+// the browser's file dialog; use(file) gets each file picked, one after the other
 function pickFile(accept, use) {
 	const inp = document.createElement('input');
 	inp.type = 'file';
 	inp.accept = accept;
-	inp.onchange = () => inp.files[0] && use(inp.files[0]);
+	inp.multiple = true;
+	inp.onchange = () => eachFile(inp.files, use);
 	inp.click();
+}
+async function eachFile(files, use) {
+	for (const f of [...files]) await use(f);
 }
 function openFileObj(file) {
 	if (!file) return;
 	const step = /\.(step|stp)$/i.test(file.name);
 	if (!step && !/\.(nano|json)$/i.test(file.name))
 		return hint(`${file.name}: only .nano and STEP files can be opened`);
-	if (unsaved() && !ask.ok)
-		return ask(`Discard the current model and open ${file.name}?`, () => openFileObj(file));
+	if (stillEditing(() => openFileObj(file))) return;
 	if (step) return openStep(file);
 	// a .nano holding STEP_MAX of STEP files is a little larger than that
 	if (file.size > STEP_MAX * 1.2) return hint('File too large');
-	file.text().then(txt => {
+	return file.text().then(txt => {
 		try {
 			openText(txt, file.name);
 		} catch (e) {
@@ -20912,8 +21034,8 @@ function openFileObj(file) {
 }
 const STEP_MAX = 50 * 1024 * 1024; // bytes of STEP files one document may hold
 // Read a STEP file, then use({ key, text, name, count }), count: 'n bodies'. The kernel reads it first, so a file
-// it can't read leaves the model as it is. wanted(): whether it still is when that is done
-async function readStepFile(file, verb, use, wanted) {
+// it can't read leaves the model as it is
+async function readStepFile(file, verb, use) {
 	if (!/\.(step|stp)$/i.test(file.name)) return hint(`${file.name}: not a STEP file`);
 	if (file.size > STEP_MAX) return hint('File too large');
 	if (!app.kernel.ready) return hint('STEP files need the geometry kernel, which has not loaded');
@@ -20927,55 +21049,54 @@ async function readStepFile(file, verb, use, wanted) {
 		const key = Date.now().toString(36) + Math.random().toString(36).slice(2, 8), // unlike any other document's
 			n = await kernelCall(K, { type: 'readstep', key, text });
 		K.busy = false;
-		if (wanted()) use({ key, text, name: file.name.replace(/\.\w+$/, ''), count: `${n} ${n === 1 ? 'body' : 'bodies'}` });
+		use({ key, text, name: file.name.replace(/\.\w+$/, ''), count: `${n} ${n === 1 ? 'body' : 'bodies'}` });
 	} catch (e) {
 		K.busy = false;
-		if (wanted()) hint(`${file.name}: ${friendlyKernelErr(e.message)}`);
+		hint(`${file.name}: ${friendlyKernelErr(e.message)}`);
 	}
 	pumpKernel(K);
 	showBusy();
 }
 // open a STEP file as a new document
-function openStep(file) {
-	const doc = app.docNo,
-		mine = ++app.openNo;
-	return readStepFile(
-		file,
-		'Opening',
-		({ key, text, name, count }) =>
-			openDoc(
-				{ name, feats: [{ id: 'f1', type: 'import', name, file: key }], roll: null, seq: 1, files: { [key]: text } },
-				null,
-				`Opened ${file.name}: ${count}`
-			),
-		() => app.docNo === doc && app.openNo === mine
-	);
-}
-// add a STEP file's bodies to the current model, as a step at the history marker
+const openStep = file =>
+	readStepFile(file, 'Opening', ({ key, text, name, count }) => {
+		const doc = { name, feats: [{ id: 'f1', type: 'import', name, file: key }], roll: null, seq: 1, files: { [key]: text } },
+			show = () => openDoc(doc, null, `Opened ${file.name}: ${count}`);
+		if (!stillEditing(show)) show(); // (work may have gone on while the file was read)
+	});
+// add a STEP file's bodies to the current model, as a step at the history marker. If another document is shown by the
+// time the file is read, it goes back to that one (closed: the file is not needed any more)
 function importStep(file) {
-	const doc = app.docNo;
-	const add = ({ key, text, name, count }) => {
-		const held = stepFilesUsed().reduce((n, [, t]) => n + t.length, 0);
-		if (held + text.length > STEP_MAX) throw new Error('this model already holds too much STEP data');
-		if (app.mode === 'sketch') finishSketch();
-		cancelTool();
-		pushUndo();
-		// a second import of the same file gets a name of its own
-		let nm = name;
-		for (let i = 2; app.doc.feats.some(f => f.name === nm); i++) nm = `${name} (${i})`;
-		app.doc.files = { ...app.doc.files, [key]: text }; // a new object: the kernel is sent it (pumpKernel)
-		app.doc.feats.splice(rollEnd(), 0, { id: newFeatureId(), type: 'import', name: nm, file: key });
-		if (app.doc.roll != null) app.doc.roll++;
-		app.opening = { msg: `Imported ${file.name}: ${count}` };
-		hint('Building the model…');
-		docChanged();
-	};
-	return readStepFile(file, 'Importing', add, () => app.docNo === doc);
+	const { docTab: tab } = app;
+	return readStepFile(file, 'Importing', ({ key, text, name, count }) => {
+		const add = () => {
+			if (!app.docTabs.includes(tab)) return;
+			if (tab !== app.docTab) {
+				leaveTab();
+				showTab(tab);
+			}
+			const held = stepFilesUsed().reduce((n, [, t]) => n + t.length, 0);
+			if (held + text.length > STEP_MAX) throw new Error('this model already holds too much STEP data');
+			if (app.mode === 'sketch') finishSketch();
+			cancelTool();
+			pushUndo();
+			// a second import of the same file gets a name of its own
+			let nm = name;
+			for (let i = 2; app.doc.feats.some(f => f.name === nm); i++) nm = `${name} (${i})`;
+			app.doc.files = { ...app.doc.files, [key]: text }; // a new object: the kernel is sent it (pumpKernel)
+			app.doc.feats.splice(rollEnd(), 0, { id: newFeatureId(), type: 'import', name: nm, file: key });
+			if (app.doc.roll != null) app.doc.roll++;
+			app.opening = { msg: `Imported ${file.name}: ${count}` };
+			hint('Building the model…');
+			docChanged();
+		};
+		if (!stillEditing(add)) add();
+	});
 }
 // the document's STEP files a feature still uses: [[key, text]]
 const stepFilesUsed = () =>
 	Object.entries(app.doc.files || {}).filter(([k]) => app.doc.feats.some(f => f.file === k));
-// files dragged onto the page: the drop box shows while they are over it, and a drop takes the first one.
+// files dragged onto the page: the drop box shows while they are over it, and a drop takes them all.
 // Only drags carrying files count (not a history icon being moved). enter / leave fire for every element
 // crossed, so a counter tells when the drag has really left the page.
 {
@@ -21004,10 +21125,9 @@ const stepFilesUsed = () =>
 		if (!hasFiles(e)) return;
 		e.preventDefault();
 		show(false);
-		const file = e.dataTransfer.files[0];
-		// a STEP file joins the model there is; anything else (or one dropped on an empty document) is opened
-		if (/\.(step|stp)$/i.test(file?.name) && (app.doc.feats.length || app.mode === 'sketch')) importStep(file);
-		else openFileObj(file);
+		// STEP files join the model there is; anything else (or those dropped on an empty document) is opened
+		const join = app.doc.feats.length || app.mode === 'sketch';
+		eachFile(e.dataTransfer.files, f => (join && /\.(step|stp)$/i.test(f.name) ? importStep(f) : openFileObj(f)));
 	});
 }
 // open .nano text as the document
@@ -21027,53 +21147,24 @@ function openText(txt, fileName = 'Untitled') {
 		'Opened ' + fileName
 	);
 }
-// show a document, then the message msg; on any problem the current one is kept and an error thrown
-// The document open now makes way for another: whatever was being drawn or edited ends, and its bodies go at once. A
-// kernel can be busy with them for a while yet: what it still builds or reads for this document is dropped (docNo).
-function leaveDoc() {
-	app.docNo++;
-	app.opening = null;
-	if (app.mode === 'sketch') exitSketchCommon();
-	app.edit = null;
-	setHandles([]);
-	showToolPreview(null);
-	for (const K of app.kernels) {
-		const { built } = K;
-		built.bodies = reuseBodies(built.bodies, [], false, K.gBodies);
-		if (built.pick) reuseBodies(built.pick, [], true, K.gPick);
-		built.pick = null;
-		built.planes.clear();
-	}
-}
+// open a document in a tab of its own, then show the message msg; on any problem the one shown is kept and an error thrown
 function openDoc(doc, units, msg) {
-	leaveDoc();
-	const before = {
-		doc: app.doc,
-		units: $('pref-units').value,
-		undo: app.undo,
-		redo: app.redo,
-		dirty: app.dirty,
-		hidden: [...app.hiddenBodies]
-	};
-	const use = (doc, units, undo, redo, dirty, hidden) => {
-		app.doc = doc;
-		$('doc-name').value = doc.name;
-		if (units && units !== $('pref-units').value) {
-			$('pref-units').value = units;
-			applyPrefs();
-		}
-		Object.assign(app, { undo, redo, dirty, hiddenBodies: new Set(hidden), isolated: null });
-		clearSel();
-		setTool('select');
-		docChanged();
-		flushRefresh(); // draw now, so a problem shows up here and not later
-	};
+	const from = app.docTab,
+		blank = isBlank();
+	leaveTab();
+	const tab = newTab(doc);
+	addTab(tab, from);
 	try {
-		use(doc, units, [], [], false, []);
+		if (units) tab.units = units;
+		showTab(tab);
 	} catch (e) {
-		use(before.doc, before.units, before.undo, before.redo, before.dirty, before.hidden);
+		leaveTab();
+		dropTab(tab);
+		showTab(from);
 		throw new Error(`Couldn't open the file (${e.message}); your model is unchanged`);
 	}
+	if (blank) dropTab(from); // an untouched new document makes way
+	drawTabs();
 	// opened once the bodies are there (applyBuild); without the kernel there are only sketches to show
 	if (app.kernel.ready) {
 		app.opening = { msg, dir: VIEWS[app.openView] };
@@ -21082,6 +21173,194 @@ function openDoc(doc, units, msg) {
 		hint(msg);
 		setTimeout(() => fitAll(VIEWS[app.openView].clone()), 400);
 	}
+}
+
+// ── open documents (tabs) ───────────────────────────────────────
+const blankDoc = () => ({ name: 'Untitled', feats: [], roll: null, seq: 0 });
+let tabSeq = 0;
+// A document that is open. While another is shown, it keeps here what app has of the one shown: undo steps, hidden bodies,
+// units, the camera, a file's first look still to come (opening); and per kernel what was drawn (views: K → its view with
+// w, the worker it came from), so that going back to it shows it at once.
+const newTab = doc => ({
+	no: ++tabSeq,
+	doc,
+	undo: [],
+	redo: [],
+	dirty: false,
+	hidden: new Set(),
+	isolated: null,
+	units: null,
+	cam: null,
+	opening: null,
+	views: new Map()
+});
+// a new document nobody has done anything with
+const isBlank = () =>
+	!app.doc.feats.length && !app.doc.vars?.length && !app.dirty && !app.undo.length && app.mode !== 'sketch' && /^Untitled/.test(app.doc.name);
+const addTab = (tab, after) => app.docTabs.splice(after ? app.docTabs.indexOf(after) + 1 : app.docTabs.length, 0, tab);
+// free what was drawn of a view
+function dropView(v) {
+	for (const g of [v.gBodies, v.gPick]) disposeObj(g);
+}
+function dropTab(tab) {
+	tab.views.forEach(dropView);
+	tab.views.clear();
+	app.docTabs = app.docTabs.filter(t => t !== tab);
+}
+// Before another document is shown: a feature that is ready but not confirmed is asked about, and then() goes on with
+// what was asked for. True if it has to wait for the answer.
+function stillEditing(then) {
+	const { edit, tool } = app;
+	if (ask.ok || !edit || !tool?.isFeature || tool.validate?.(edit.f)) return false;
+	if (!edit.isNew && JSON.stringify(edit.f) === JSON.stringify(featById(edit.f.id))) return false;
+	ask(`${edit.f.name} is not finished (OK). Leave without it?`, then);
+	return true;
+}
+// put away the document shown: a sketch being drawn is finished, a tool closed
+function leaveTab() {
+	if (app.mode === 'sketch') activeSketch().undo.length ? finishSketch() : cancelSketch();
+	cancelTool();
+	app.edit = null;
+	setHandles([]);
+	showToolPreview(null);
+	Object.assign(app.docTab, {
+		undo: app.undo,
+		redo: app.redo,
+		dirty: app.dirty,
+		hidden: app.hiddenBodies,
+		isolated: app.isolated,
+		units: $('pref-units').value,
+		opening: app.opening,
+		cam: { pos: camera.position.clone(), target: controls.target.clone(), zoom: camera.zoom }
+	});
+	for (const K of app.kernels) {
+		const { built, gBodies, gPick, w } = K;
+		if (built.pick) reuseBodies(built.pick, [], true, gPick);
+		built.pick = null;
+		app.docTab.views.set(K, { built, gBodies, gPick, w });
+		scene.remove(gBodies, gPick);
+		Object.assign(K, newView());
+		scene.add(K.gBodies, K.gPick);
+	}
+}
+// show a document (the one shown before has been put away)
+function showTab(tab) {
+	app.docTab = tab;
+	app.doc = tab.doc;
+	Object.assign(app, {
+		undo: tab.undo,
+		redo: tab.redo,
+		dirty: tab.dirty,
+		hiddenBodies: tab.hidden,
+		isolated: tab.isolated,
+		opening: tab.opening,
+		justFinished: null,
+		hover: null
+	});
+	for (const K of app.kernels) {
+		const v = tab.views.get(K);
+		if (!v) continue;
+		scene.remove(K.gBodies, K.gPick);
+		// (a kernel started again since numbers its bodies anew)
+		if (v.w !== K.w) v.built.bodies.forEach(b => (b.key = null));
+		Object.assign(K, { built: v.built, gBodies: v.gBodies, gPick: v.gPick });
+		scene.add(K.gBodies, K.gPick);
+	}
+	tab.views.clear();
+	for (const b of allBodies()) {
+		// (settings may have changed since)
+		b.mesh.material.dispose();
+		b.mesh.material = bodyMat();
+		b.edgesObj.visible = app.showEdges;
+	}
+	if (tab.units && tab.units !== $('pref-units').value) {
+		$('pref-units').value = tab.units;
+		applyPrefs();
+	}
+	cameraAnim = null;
+	const cam = tab.cam || { pos: VIEWS[app.openView].clone().normalize().multiplyScalar(260), target: vec3(), zoom: 1 };
+	camera.position.copy(cam.pos);
+	controls.target.copy(cam.target);
+	camera.zoom = cam.zoom;
+	camera.updateProjectionMatrix();
+	controls.update();
+	$('doc-name').value = tab.doc.name;
+	drawTabs();
+	clearSel();
+	setTool('select');
+	docChanged();
+	showBodies();
+	shadowsChanged();
+	drawPaneLabels();
+	flushRefresh(); // draw now, so a problem shows up here and not later
+}
+function goToTab(tab) {
+	if (tab === app.docTab || stillEditing(() => goToTab(tab))) return;
+	leaveTab();
+	showTab(tab);
+}
+const tabUnsaved = tab => (tab === app.docTab ? unsaved() : tab.dirty);
+// close a document; the last one leaves a new one
+function closeTab(tab) {
+	if (tabUnsaved(tab) && !ask.ok) return ask(`Discard the changes to “${tab.doc.name}”?`, () => closeTab(tab));
+	const i = app.docTabs.indexOf(tab),
+		shown = tab === app.docTab;
+	if (shown && stillEditing(() => closeTab(tab))) return;
+	if (shown) leaveTab();
+	dropTab(tab);
+	if (!app.docTabs.length) addTab(newTab(blankDoc()));
+	if (shown) showTab(app.docTabs[Math.min(i, app.docTabs.length - 1)]);
+	else {
+		drawTabs();
+		requestBuild(); // tells the kernels which documents are left
+	}
+}
+// The tabs in the app bar. The one shown is the element with the name field, which stays; the others are buttons.
+function drawTabs() {
+	const bar = $('doc-tabs'),
+		shown = $('doc-tab');
+	[...bar.children].forEach(el => el !== shown && el.remove());
+	let at = false;
+	for (const tab of app.docTabs) {
+		if (tab === app.docTab) {
+			at = true;
+			continue;
+		}
+		const el = document.createElement('div'),
+			name = escapeHtml(tab.doc.name);
+		el.className = 'doc-tab';
+		el.dataset.doc = tab.no;
+		el.innerHTML =
+			`<span class="doc-dot ${tab.dirty ? 'dirty' : ''}"></span><button class="doc-go" title="${name}">${name}</button>` +
+			`<button class="doc-x" title="Close" aria-label="Close ${name}">×</button>`;
+		at ? bar.append(el) : bar.insertBefore(el, shown);
+	}
+	shown.dataset.doc = app.docTab.no;
+	const item = t =>
+		`<button class="menu-item ${t === app.docTab ? 'on' : ''}" data-doc="${t.no}"><span class="mi-ic mi-chk"></span>${escapeHtml(t.doc.name)}</button>`;
+	$('doc-menu').innerHTML =
+		app.docTabs.length > 1 ? '<div class="menu-sep"></div><div class="menu-hd">Open documents</div>' + app.docTabs.map(item).join('') : '';
+	shown.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+app.docTab = newTab(app.doc);
+app.docTabs.push(app.docTab);
+{
+	const bar = $('doc-tabs'),
+		tabOf = e => app.docTabs.find(t => t.no === +e.target.closest('[data-doc]')?.dataset.doc);
+	bar.addEventListener('click', e => {
+		const tab = tabOf(e);
+		if (!tab) return;
+		e.target.closest('.doc-x') ? closeTab(tab) : goToTab(tab);
+	});
+	$('doc-menu').addEventListener('click', e => {
+		hideMenus();
+		if (tabOf(e)) goToTab(tabOf(e));
+	});
+	// the middle button closes, as in a browser
+	bar.addEventListener('mousedown', e => e.button === 1 && e.preventDefault());
+	bar.addEventListener('auxclick', e => e.button === 1 && tabOf(e) && closeTab(tabOf(e)));
+	// the wheel goes along tabs that do not fit
+	bar.addEventListener('wheel', e => (bar.scrollLeft += e.deltaY || e.deltaX), { passive: true });
 }
 // '#rrggbb' → [r, g, b], 0..1
 const hexRgb = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16) / 255);
@@ -21870,7 +22149,7 @@ requestRender(); // draws the first frame, then the loop parks itself until inpu
 findKernels();
 hint('Ready — click Sketch (or a plane) to begin. Right-click for options.');
 addEventListener('beforeunload', e => {
-	if (app.dirty) {
+	if (app.docTabs.some(tabUnsaved)) {
 		e.preventDefault();
 		e.returnValue = '';
 	}
@@ -21895,6 +22174,9 @@ window.nanocad = {
 	pxAt: pxPerUnitAt,
 	handleTip,
 	bodyRefs,
+	visibleMiddle,
+	goToTab,
+	closeTab,
 	pickModel,
 	camera,
 	renderer,
