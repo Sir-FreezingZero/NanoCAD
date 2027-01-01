@@ -80,8 +80,10 @@ nanocadKernel('Nanocore', {
         const describeFace = (f, shape) => {
             const [u0, u1, v0, v1] = k.faceDomain(f).uv;
             const n = k.surfaceEval(k.faceSurface(f), (u0 + u1) / 2, (v0 + v1) / 2).normal;
+            const { area, areaCenter } = k.massProperties(f, shape);
             return {
-                c: [...k.massProperties(f, shape).areaCenter],
+                area,
+                c: [...areaCenter],
                 n: [...n].map(x => (k.isReversed(f) ? -x : x)),
                 t: SURFACES[k.faceType(f)]
             };
@@ -95,6 +97,13 @@ nanocadKernel('Nanocore', {
                 return mine.length ? change(s, mine) : s;
             });
             return solids.length === 1 ? solids[0] : k.compound(solids);
+        };
+
+        // (a face is measured only if asked, and that is remembered for when the body is shown)
+        const colorsOf = solid => {
+            const own = k.color(solid),
+                area = f => remember(known.face, f, () => describeFace(f, solid)).area;
+            return usedFaces(solid).map(f => ({ color: k.color(f) || own, area: () => area(f) }));
         };
 
         // Several documents can be open, each with its shapes: the kernel may use up to 1 GB (its own limit, 256 MB, already
@@ -141,7 +150,7 @@ nanocadKernel('Nanocore', {
                 const p = k.massProperties(s);
                 return { vol: p.volume, area: p.area, com: [...p.center] };
             },
-            faceArea: ({ f }) => k.massProperties(f).area,
+            faceArea: ({ area }) => area,
             bounds(shape) {
                 const b = k.boundingBox(shape);
                 return [[...b.min], [...b.max]];
@@ -174,6 +183,7 @@ nanocadKernel('Nanocore', {
                     loose = k.explore(shape, 'face').filter(f => !mine.has(plain(f)));
                 return {
                     solids,
+                    colorsOf: text.includes('STYLED_ITEM') ? colorsOf : null,
                     sheet: !loose.length ? null : solids.length ? k.compound(loose) : shape,
                     missing: k.facesLeftOut,
                     open: solids.filter(s => k.check(s).freeEdges > 0).length
@@ -181,11 +191,12 @@ nanocadKernel('Nanocore', {
             },
             memory: () => k.memory().used,
             writeStep(bodies) {
-                // (names and colours stay on a shape, so each goes on a fresh copy)
+                // (names and colours stay on a shape, so each goes on a fresh copy, without those of a file it came from)
                 const shapes = bodies.map(({ shape, name, color }) => {
                     const s = k.translate(shape, [0, 0, 0]);
                     k.setName(s, name);
-                    if (color) k.setColor(s, color);
+                    for (const f of k.explore(s, 'face')) if (k.color(f)) k.setColor(f, null);
+                    k.setColor(s, color || null);
                     return s;
                 });
                 const root = shapes.length === 1 ? shapes[0] : k.compound(shapes);

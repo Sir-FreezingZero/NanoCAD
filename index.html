@@ -2758,7 +2758,7 @@ function setPhoneLayout(on) {
 //                { type: 'mass', id, body, key, face? }                    exact volume, area and centre of a body, or
 //                                                                          the area of one of its faces
 // Messages out:  { type: 'ready' | 'fail' }                                kernel loaded or not
-//                { type: 'built', id, status: [per feature], bodies: [mesh], planes, ms, pick? }
+//                { type: 'built', id, status: [per feature], bodies: [mesh], looks, planes, ms, pick? }
 //                { type: 'step', id, buf } | { type: 'parts', id, n } | { type: 'clashes', id, list }
 //                { type: 'mass', id, mass: { vol, area, com }, or null if that body is no more } | { type: 'error', id, err }
 // A "feature spec" is the plain description made by resolveSpec() on the page.
@@ -2792,7 +2792,9 @@ function setPhoneLayout(on) {
 //                                                share along it, from a to b; none if no face has it }
 //                                                again: a mesh made before may be finer than now wanted
 //   readStep(text) -> { solids: [shape], sheet: loose surfaces, as one shape, or null, missing: number of faces that
-//                                                could not be read, open: number of solids with gaps between their faces }
+//                                                could not be read, open: number of solids with gaps between their faces,
+//                                                colorsOf: solid -> [{ color: [r, g, b, alpha], 0..1, or null, area() }], how
+//                                                the file colors each of its faces; left out if it colors nothing }
 //   writeStep([{ shape, name, color?: [r, g, b, alpha], 0..1 }]) -> ArrayBuffer
 //   and, where the kernel needs it: copy(shape), free(shape), memory() -> bytes,
 //   tidy(holders) (drop all shapes but these; may replace each holder's .shape)
@@ -3738,8 +3740,8 @@ function booleanBodies(bodies, f, warn) {
 		free(t.shape);
 	}
 }
-// STEP files of the document (key → text) and their parts once read (key → { solids: [{ shape }], note }); reading is the
-// slow step, so it is done once per file
+// STEP files of the document (key → text) and their parts once read (key → { solids: [{ shape, look: see
+// looksFromFiles }], note, ms: how long it took }); reading is the slow step, so it is done once per file
 const stepParts = new Map();
 const freeParts = key => {
 	stepParts.get(key)?.solids.forEach(x => free(x.shape));
@@ -3748,9 +3750,13 @@ const freeParts = key => {
 // solids of a STEP file, each placed as in its assembly, in mm (the kernel converts the file's units).
 // Loose surfaces come as one part, after the solids. note: what is not as it should be
 function readStep(key, text) {
-	if (stepParts.has(key)) return stepParts.get(key);
+	if (stepParts.has(key)) {
+		doneBefore += stepParts.get(key).ms;
+		return stepParts.get(key);
+	}
 	if (!text) throw new Error('STEP data missing');
-	const { solids, sheet, missing, open } = kernel.readStep(text);
+	const t0 = performance.now(),
+		{ solids, sheet, missing, open, colorsOf } = kernel.readStep(text);
 	if (!solids.length && !sheet) throw new Error('No solids or surfaces could be read from this STEP file');
 	const faces = n => `${n} face${n > 1 ? 's' : ''}`,
 		note = [
@@ -3761,10 +3767,45 @@ function readStep(key, text) {
 		parts = {
 			solids: [...solids, ...(sheet ? [sheet] : [])].map(shape => ({ shape })),
 			sheet: !!(sheet && solids.length),
-			note: note.length ? 'STEP file: ' + note.join('; ') : ''
+			colorsOf,
+			note: note.length ? 'STEP file: ' + note.join('; ') : '',
+			ms: 0
 		};
+	parts.ms = performance.now() - t0;
 	stepParts.set(key, parts);
 	return parts;
+}
+
+// How a STEP file colors a body: { color: '#rrggbb', opacity? }, or null. A body has one color here, a file can give each
+// face its own (many programs color the faces and leave a default on the body): it gets the one most of its surface has.
+// faces: as colorsOf gives them (see readStep above)
+function lookInFile(faces) {
+	const names = faces.map(f => String(f.color)),
+		area = {};
+	if (new Set(names).size > 1) faces.forEach((f, i) => (area[names[i]] = (area[names[i]] || 0) + f.area()));
+	const most = Object.keys(area).sort((a, b) => area[b] - area[a])[0] ?? names[0],
+		rgba = faces[names.indexOf(most)]?.color;
+	if (!rgba) return null;
+	const [r, g, b, alpha] = rgba,
+		look = { color: '#' + [r, g, b].map(x => Math.round(x * 255).toString(16).padStart(2, '0')).join('') };
+	if (alpha < 1) look.opacity = Math.max(0.1, Math.round(alpha * 100) / 100); // never quite invisible
+	return look;
+}
+
+const importedId = (f, i) => 'B' + f.id + (i ? '_' + i : '');
+// the looks the STEP files of these features give their bodies: { body id: look }. Worked out once, when first shown: it is
+// no part of the modelling time
+function looksFromFiles(feats) {
+	const looks = {};
+	for (const f of feats) {
+		const { solids, colorsOf } = (f.kind === 'import' && stepParts.get(f.file)) || {};
+		if (!colorsOf) continue;
+		solids.forEach((x, i) => {
+			if (x.look === undefined) x.look = lookInFile(colorsOf(x.shape));
+			if (x.look) looks[importedId(f, i)] = x.look;
+		});
+	}
+	return looks;
 }
 
 // build one feature onto the bodies; returns a warning, if any (a reference that was found again
@@ -3811,7 +3852,7 @@ function applyFeature(bodies, f) {
 			parts = solids.length - (sheet ? 1 : 0);
 		solids.forEach((x, i) =>
 			bodies.push({
-				id: 'B' + f.id + (i ? '_' + i : ''),
+				id: importedId(f, i),
 				name: f.name + (i === parts ? ' surfaces' : parts > 1 ? ' ' + (i + 1) : ''),
 				shape: copyOf(x.shape),
 				ver: ++shapeVer
@@ -4073,6 +4114,9 @@ const isFatal = e =>
 // A rebuild starts from the nearest copy and replays the few unchanged steps after it, so memory
 // grows with a quarter of the history instead of all of it, for at most CHECK-1 replayed steps.
 const CHECK = 4;
+// Work for the step being built that was done earlier (ms): a STEP file is read by one kernel before the document is there,
+// and by the other as it builds. It counts as the step's for both
+let doneBefore = 0;
 // rebuild the history, reusing cached results for the unchanged first steps
 function build(msg) {
 	const { feats, pickIndex, have, havePick } = msg;
@@ -4114,6 +4158,7 @@ function build(msg) {
 		const before = cloneBodies(bodies),
 			t0 = performance.now();
 		curKey = keys[k];
+		doneBefore = 0;
 		try {
 			const w = applyFeature(bodies, f);
 			s = { id: f.id, ok: true, warn: w };
@@ -4124,7 +4169,7 @@ function build(msg) {
 			bodies = before;
 			s = { id: f.id, ok: false, err: featureError(f, e) };
 		}
-		s.ms = performance.now() - t0;
+		s.ms = performance.now() - t0 + doneBefore;
 		if (k >= i) {
 			st.push(s);
 			cache[k] = { key: keys[k], st: s, planes: { ...planes } };
@@ -4144,7 +4189,7 @@ function build(msg) {
 		...[...docs.values()].flatMap(d => [...d.bodies, ...d.cache.flatMap(c => c.bodies || []), ...d.faceSolids.values()]),
 		...[...stepParts.values()].flatMap(p => p.solids)
 	]);
-	const out = { type: 'built', id: msg.id, status: st, bodies: outBodies(bodies, have), planes, refs: refPos, ms };
+	const out = { type: 'built', id: msg.id, status: st, bodies: outBodies(bodies, have), looks: looksFromFiles(feats), planes, refs: refPos, ms };
 	out.mem = kernel.memory?.(); // for the resource monitor
 	if (pi >= 0 && prevMesh?.id === previewId && prevMesh.key === keys[pi]) {
 		const { op, pos, nor, idx } = prevMesh;
@@ -4224,7 +4269,8 @@ onmessage = async ev => {
 		else if (msg.type === 'step') await exportSTEP(msg);
 		else if (msg.type === 'clashes') clashes(msg);
 		else if (msg.type === 'mass') massOf(msg);
-		else if (msg.type === 'readstep') postMessage({ type: 'parts', id: msg.id, n: readStep(msg.key, msg.text).solids.length });
+		else if (msg.type === 'readstep')
+			postMessage({ type: 'parts', id: msg.id, n: readStep(msg.key, msg.text).solids.length });
 	} catch (e) {
 		postMessage({
 			type: isFatal(e) ? 'crashed' : 'error',
@@ -4351,7 +4397,7 @@ async (files, sources) => {
 		}
 	}
 	// ── reading STEP files ──
-	// The file's contents as one shape, or null.
+	// The file's contents, { shape: all as one, colorsOf: see readStep above }, or null.
 	function stepShape(text) {
 		const reader = new OC.STEPControl_Reader_1(),
 			progress = new OC.Message_ProgressRange_1();
@@ -4360,12 +4406,57 @@ async (files, sources) => {
 			reader.ReadFile('/in.step');
 			reader.TransferRoots(progress);
 			const one = reader.OneShape();
-			return one.IsNull() ? null : replicad.cast(one);
+			if (one.IsNull()) return null;
+			// asked for one entity of the file, the reader gives the shape it has made of it
+			const colors = new Map(); // partOf(shape) → color
+			for (const { n, color } of stepColors(text)) {
+				const had = reader.NbShapes();
+				if (reader.TransferOne(n, progress) && reader.NbShapes() > had) colors.set(partOf(reader.Shape(had + 1)), color);
+			}
+			const colorOf = s => colors.get(partOf(s.wrapped)) || null,
+				colorsOf = solid => {
+					const own = colorOf(solid);
+					return solid.faces.map(f => ({ color: colorOf(f) || own, area: () => Math.abs(replicad.measureArea(f)) }));
+				};
+			return { shape: replicad.cast(one), colorsOf: colors.size ? colorsOf : null };
 		} finally {
 			OC.FS.unlink('/in.step');
 			reader.delete();
 			progress.delete();
 		}
+	}
+	// The colors a STEP file gives to solids and faces: [{ n: which entity of the file it is, from 1, color: [r, g, b, alpha] }].
+	// (Open Cascade has a reader for them, but this build of it does not.)
+	function stepColors(text) {
+		if (!text.includes('STYLED_ITEM')) return [];
+		const entities = new Map(), // id → { n, type, args }
+			refs = args => (args.match(/#\d+/g) || []).map(r => +r.slice(1)),
+			// without comments, and strings that could be taken for something else
+			plain = text.replace(/'[^']*'|\/\*[\s\S]*?\*\//g, x => (x[0] === '/' ? '' : /[#;]/.test(x) ? "''" : x));
+		for (const [, id, type, args] of plain.matchAll(/#(\d+)\s*=\s*([A-Z_0-9]*)([^;]*);/g))
+			entities.set(+id, { n: entities.size + 1, type, args });
+		const NAMED = { red: [1, 0, 0], green: [0, 1, 0], blue: [0, 0, 1], yellow: [1, 1, 0], magenta: [1, 0, 1], cyan: [0, 1, 1], black: [0, 0, 0], white: [1, 1, 1] };
+		// the first color found in a style, and how transparent it is
+		const look = (id, out, depth = 0) => {
+			const { type, args } = entities.get(id) || {};
+			if (!type || type === 'CURVE_STYLE' || depth > 12) return out;
+			if (type === 'COLOUR_RGB') out.rgb ||= args.slice(args.lastIndexOf("'") + 1).match(/-?[\d.]+(E[-+]?\d+)?/gi)?.map(Number);
+			else if (type === 'DRAUGHTING_PRE_DEFINED_COLOUR') out.rgb ||= NAMED[args.match(/'([^']*)'/)?.[1]];
+			else if (type === 'SURFACE_STYLE_TRANSPARENT') out.alpha = 1 - parseFloat(args.replace(/^\s*\(/, ''));
+			else refs(args).forEach(r => look(r, out, depth + 1));
+			return out;
+		};
+		const list = [];
+		for (const { type, args } of entities.values()) {
+			if (!/^(OVER_RIDING_)?STYLED_ITEM$/.test(type)) continue;
+			// ('name', (styles), item, and for an overriding one the style it replaces)
+			const [, styles, item] = args.match(/\(([^()]*)\)\s*,\s*#(\d+)/) || [],
+				on = entities.get(+item);
+			if (!/_BREP$|^BREP_WITH_VOIDS$|_FACE$|^FACE_SURFACE$/.test(on?.type)) continue;
+			const { rgb, alpha } = refs(styles).reduce((out, r) => look(r, out), { rgb: null, alpha: 1 });
+			if (rgb?.length === 3) list.push({ n: on.n, color: [...rgb, alpha] });
+		}
+		return list;
 	}
 	// shapes as one, leaving them as they are (replicad's makeCompound takes them over)
 	function together(shapes) {
@@ -4377,9 +4468,9 @@ async (files, sources) => {
 		return replicad.cast(all);
 	}
 	// the same number for one part wherever it is placed
-	function partOf(shape) {
+	function partOf(wrapped) {
 		const home = new OC.TopLoc_Location_1(),
-			at = shape.wrapped.Located(home, false),
+			at = wrapped.Located(home, false),
 			n = at.HashCode(2147483647);
 		at.delete();
 		home.delete();
@@ -4530,7 +4621,7 @@ async (files, sources) => {
 			return { pos: new Float32Array(pos), nor: new Float32Array(nor), idx: new Uint32Array(idx), groups, lines };
 		},
 		readStep(text) {
-			const shape = stepShape(text);
+			const { shape, colorsOf } = stepShape(text) || {};
 			if (!shape || isEmpty(shape)) return { solids: [], sheet: null, missing: 0, open: 0 };
 			const parts = (s, kind) => [...replicad.iterTopo(s.wrapped || s, kind)].map(x => replicad.cast(x)),
 				all = parts(shape, 'face'),
@@ -4540,8 +4631,9 @@ async (files, sources) => {
 				loose = all.filter(f => !inSolids.has(f.hashCode));
 			return {
 				solids,
+				colorsOf,
 				sheet: loose.length ? together(loose) : null,
-				missing: Math.max(0, inFile - new Set(all.map(partOf)).size),
+				missing: Math.max(0, inFile - new Set(all.map(f => partOf(f.wrapped))).size),
 				open: solids.filter(s => !parts(s, 'shell').every(x => OC.BRep_Tool.IsClosed_1(x.wrapped))).length
 			};
 		},
@@ -6974,10 +7066,10 @@ const worldToSketch = (B, w) => {
 const plMatrix = B => new THREE.Matrix4().makeBasis(B.x, B.y, B.n).setPosition(B.o);
 
 const OCCT = 'Open Cascade';
-// what is on screen of a kernel's last build: display bodies, pick bodies (outlines: whether theirs are drawn), per-feature
+// what is on screen of a kernel's last build: display bodies, the looks their STEP files give them, pick bodies (outlines: whether theirs are drawn), per-feature
 // status, face-sketch planes, where body-linked sketch points are now, modelling time; and the 3D objects
 const newView = () => ({
-	built: { bodies: [], pick: null, outlines: false, status: new Map(), planes: new Map(), refs: {}, ms: 0 },
+	built: { bodies: [], looks: {}, pick: null, outlines: false, status: new Map(), planes: new Map(), refs: {}, ms: 0 },
 	gBodies: new THREE.Group(),
 	gPick: new THREE.Group()
 });
@@ -9337,12 +9429,15 @@ function applyStatus(K, st, local) {
 // ── body display ─────────────────────────────────────────────────
 // weak machines get Lambert shading: the same pale grey look for a fraction of the
 // per-pixel cost of the physically based material
-// The look of a body the user has given it, { color: '#rrggbb', opacity }: app.doc.looks[body id]. Pieces split off and
-// copies (their ids go on from their body's: id_feature_n) look like the body they came from until given their own.
-function lookOf(id) {
+// The look of a body of kernel K's: { color: '#rrggbb', opacity }, either may be missing. The one the user has given it
+// (app.doc.looks[body id]), else the one from its STEP file (K.built.looks; kernels may list a file's bodies in another
+// order). Pieces split off and copies (their ids go on from their body's: id_feature_n) look like the body they came from
+// until given their own.
+function lookOf(id, K = app.kernel) {
 	const looks = app.lookDraft || app.doc.looks || {};
 	for (let k = id; ; ) {
-		if (looks[k]) return looks[k];
+		const look = looks[k] || K.built.looks[k];
+		if (look) return look;
 		const up = k.replace(/_[^_]+_\d+$/, '');
 		if (up === k) return {};
 		k = up;
@@ -9470,6 +9565,7 @@ function applyBuild(K, m) {
 	K.total = performance.now() - K.t0; // with meshing and sending
 	if (m.mem) K.mem = m.mem;
 	built.ms = m.ms;
+	built.looks = m.looks;
 	applyStatus(K, m.status, K.localStatus);
 	if (m.undrawn.length)
 		hint(
@@ -10458,8 +10554,9 @@ function dressBodies() {
 	requestRender();
 	const sketching = app.mode === 'sketch',
 		ghost = sketching || app.tool?.seeThrough;
-	for (const b of allBodies()) {
-		const { color, opacity = 1 } = lookOf(b.id),
+	const all = app.kernels.flatMap(K => K.built.bodies.map(b => ({ b, look: lookOf(b.id, K) })));
+	for (const { b, look } of all) {
+		const { color, opacity = 1 } = look,
 			shown = ghost ? 0.15 : opacity,
 			m = b.mesh.material,
 			ink = b.edgesObj.material;
