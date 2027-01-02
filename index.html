@@ -7648,25 +7648,53 @@ controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIG
 controls.zoomToCursor = true;
 controls.screenSpacePanning = true;
 controls.rotateSpeed = 0.8;
-// Turning the view goes about the middle of what is visible, wherever the view has been panned to. The controls turn
-// about their target: the turn they made is given to the target too, about that middle, and the camera goes with it.
-// turn.by: the view is being turned by hand (and not by flyTo); turn.middle: found once for each drag
-const turn = { by: false, middle: null, before: new THREE.Quaternion() };
-controls.addEventListener('start', () => Object.assign(turn, { by: true, middle: null }));
-controls.addEventListener('end', () => (turn.by = false));
+controls.enableRotate = false; // they keep Z upright and stop at the top and bottom; turnView does it freely
+// where the camera is: what it looks at, how far from it, and which way it is turned. Its own 'up' goes along, so
+// that the controls, which aim it by that, leave it as it is
+function placeCamera(target, dist, turned) {
+	controls.target.copy(target);
+	camera.quaternion.copy(turned);
+	camera.up.set(0, 1, 0).applyQuaternion(turned);
+	camera.position.set(0, 0, dist).applyQuaternion(turned).add(target);
+}
+// Turn the view by two angles, as it is seen: right to left and top to bottom, any way round and as far as you like. It
+// goes about a point, which stays where it is on the screen
+function turnView(ax, ay, about) {
+	const by = new THREE.Quaternion().setFromEuler(new THREE.Euler(-ay, -ax, 0, 'YXZ')),
+		to = camera.quaternion.clone().multiply(by).normalize();
+	placeCamera(targetTurned(to, about), camera.position.distanceTo(controls.target), to);
+	requestRender();
+}
+// what the camera looks at once it is turned so, about a point
+const targetTurned = (to, about) =>
+	controls.target.clone().sub(about).applyQuaternion(camera.quaternion.clone().invert().premultiply(to)).add(about);
+// Dragging with the button that orbits (see MOUSE), or with one finger, turns the view about the middle of what is visible
 {
-	const update = controls.update.bind(controls);
-	controls.update = (...args) => {
-		turn.before.copy(camera.quaternion);
-		const changed = update(...args);
-		if (turn.by && !turn.before.equals(camera.quaternion)) {
-			turn.middle ||= visibleMiddle();
-			const shift = targetTurned(turn.before, camera.quaternion, turn.middle).sub(controls.target);
-			controls.target.add(shift);
-			camera.position.add(shift);
-		}
-		return changed;
+	const down = new Set(); // the buttons or fingers that are down
+	let drag = null; // { id, x, y, middle }
+	const orbits = e => {
+		if (e.pointerType === 'touch') return controls.touches.ONE === THREE.TOUCH.ROTATE;
+		const does = [controls.mouseButtons.LEFT, controls.mouseButtons.MIDDLE, controls.mouseButtons.RIGHT][e.button];
+		return does === (e.ctrlKey || e.metaKey || e.shiftKey ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE);
 	};
+	canvas.addEventListener('pointerdown', e => {
+		down.add(e.pointerId);
+		drag = null;
+		if (!controls.enabled || down.size > 1 || !orbits(e)) return;
+		cameraAnim = null;
+		drag = { id: e.pointerId, x: e.clientX, y: e.clientY, middle: visibleMiddle() };
+	});
+	canvas.addEventListener('pointermove', e => {
+		if (drag?.id !== e.pointerId || !controls.enabled) return;
+		const angle = (2 * Math.PI * controls.rotateSpeed) / canvas.clientHeight; // for each pixel
+		turnView((e.clientX - drag.x) * angle, (e.clientY - drag.y) * angle, drag.middle);
+		Object.assign(drag, { x: e.clientX, y: e.clientY });
+	});
+	for (const t of ['pointerup', 'pointercancel'])
+		addEventListener(t, e => {
+			down.delete(e.pointerId);
+			if (drag?.id === e.pointerId) drag = null;
+		});
 }
 // the middle of the visible bodies; without any, of the sketches
 function visibleMiddle() {
@@ -7674,9 +7702,6 @@ function visibleMiddle() {
 	for (const b of app.built.bodies) if (b.group.visible) box.expandByObject(b.mesh);
 	return (box.isEmpty() ? sceneBox() : box).getCenter(vec3());
 }
-// where the target goes when the view turns from one orientation to another about a point
-const targetTurned = (from, to, about) =>
-	controls.target.clone().sub(about).applyQuaternion(from.clone().invert().premultiply(to)).add(about);
 const hemiLight = new THREE.HemisphereLight(0xffffff, theme('--scene-under'), 1.15); // tinted fill from below
 scene.add(hemiLight);
 // key light is fixed in the world (not camera-attached) so shading — and the shadow it casts —
@@ -7977,29 +8002,22 @@ resize();
 
 // ── camera helpers ───────────────────────────────────────────────
 let cameraAnim = null;
-// animate the camera to a position and target
+// animate the camera to look at target from a distance, turned so (see placeCamera)
 // zoom: the camera's zoom factor to end at (parallel projection: the wheel changes that, not the distance)
-function flyTo(pos, tgt, dur = 350, zoom = camera.zoom) {
-	cameraAnim = {
-		t0: performance.now(),
-		dur,
-		p0: camera.position.clone(),
-		p1: pos,
-		q0: controls.target.clone(),
-		q1: tgt,
-		z0: camera.zoom,
-		z1: zoom
-	};
+function flyTo(target, dist, turned, zoom = camera.zoom) {
+	const from = { target: controls.target.clone(), dist: camera.position.distanceTo(controls.target), turned: camera.quaternion.clone(), zoom: camera.zoom };
+	cameraAnim = { t0: performance.now(), dur: 350, from, to: { target, dist, turned, zoom } };
 	requestRender(); // wake the render loop: the move may come from code (open file, Home), not input
 }
+// how the camera is turned to look from a direction, upright: Z up, and straight from above or below Y
+function upright(dir) {
+	const up = Math.abs(dir.z) > 0.9999 * dir.length() ? vec3(0, Math.sign(dir.z), 0) : vec3(0, 0, 1);
+	return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().lookAt(dir, vec3(), up));
+}
 // look along a direction, keeping the current distance: the view turns about the middle of what is visible
-function viewDir(dir, dist) {
-	const d = dir.clone().normalize();
-	if (Math.abs(d.z) > 0.9999) d.y -= 1e-3;
-	const D = dist || camera.position.distanceTo(controls.target),
-		to = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().lookAt(d, vec3(), camera.up)),
-		target = targetTurned(camera.quaternion, to, visibleMiddle());
-	flyTo(target.clone().addScaledVector(d.normalize(), D), target);
+function viewDir(dir) {
+	const to = upright(dir);
+	flyTo(targetTurned(to, visibleMiddle()), camera.position.distanceTo(controls.target), to);
 }
 // bounding box of everything visible (bodies, sketches, active sketch)
 function sceneBox() {
@@ -8015,16 +8033,14 @@ function sceneBox() {
 	return box;
 }
 // frame everything visible, optionally from a given direction
-function fitAll(dirOverride) {
+function fitAll(dir) {
 	const box = sceneBox(),
 		c = box.getCenter(vec3()),
 		r = Math.max(box.getSize(vec3()).length() / 2, 5);
 	const fov = camera.isOrthographicCamera ? persp.fov : camera.fov;
 	const dist = ((r / Math.sin(THREE.MathUtils.degToRad(fov / 2))) * 1.05) / Math.min(1, persp.aspect);
-	const dir = (dirOverride || camera.position.clone().sub(controls.target)).normalize();
-	if (Math.abs(dir.z) > 0.9999) dir.y -= 1e-3;
 	// zoom 1: undo any wheel zoom, so the distance alone sets the fit (in either projection)
-	flyTo(c.clone().addScaledVector(dir.normalize(), dist), c, 350, 1);
+	flyTo(c, dist, dir ? upright(dir) : camera.quaternion.clone(), 1);
 }
 const VIEWS = {
 	vFront: vec3(0, -1, 0),
@@ -8191,13 +8207,10 @@ const viewCube = (() => {
 	};
 	// drag orbits the main view; a click without dragging snaps to the face/edge/corner under the cursor
 	let drag = null;
-	const Z = vec3(0, 0, 1),
-		q = new THREE.Quaternion();
 	el.addEventListener('pointerdown', e => {
 		if (e.button !== 0) return;
 		el.setPointerCapture(e.pointerId);
-		drag = { x: e.clientX, y: e.clientY, moved: false };
-		turn.middle = null;
+		drag = { x: e.clientX, y: e.clientY, moved: false, middle: visibleMiddle() };
 	});
 	el.addEventListener('pointermove', e => {
 		if (!drag) return hover(facetAt(e));
@@ -8209,16 +8222,7 @@ const viewCube = (() => {
 		drag.y = e.clientY;
 		cameraAnim = null;
 		hover(null);
-		const off = camera.position.clone().sub(controls.target);
-		off.applyQuaternion(q.setFromAxisAngle(Z, -dx * 0.01));
-		const tilted = off
-			.clone()
-			.applyQuaternion(q.setFromAxisAngle(off.clone().cross(Z).normalize(), dy * 0.01));
-		if (Math.abs(tilted.clone().normalize().z) < 0.999) off.copy(tilted);
-		camera.position.copy(controls.target).add(off);
-		turn.by = true;
-		controls.update();
-		turn.by = false;
+		turnView(dx * 0.01, dy * 0.01, drag.middle);
 	});
 	el.addEventListener('pointerup', e => {
 		if (drag && !drag.moved) {
@@ -10532,9 +10536,7 @@ function placeSketchView(f, B) {
 		: box.getCenter(vec3());
 	if (f.face) tgt = tgt.clone().addScaledVector(B.n, -tgt.clone().sub(B.o).dot(B.n));
 	const dist = camera.position.distanceTo(controls.target);
-	const d = B.n.clone();
-	if (Math.abs(d.z) > 0.9999) d.y -= 1e-3;
-	flyTo(tgt.clone().addScaledVector(d.normalize(), dist), tgt);
+	flyTo(tgt.clone(), dist, upright(B.n));
 }
 // leave sketch mode (shared by finish and cancel)
 function exitSketchCommon() {
@@ -21328,7 +21330,7 @@ function leaveTab() {
 		isolated: app.isolated,
 		units: $('pref-units').value,
 		opening: app.opening,
-		cam: { pos: camera.position.clone(), target: controls.target.clone(), zoom: camera.zoom }
+		cam: { target: controls.target.clone(), dist: camera.position.distanceTo(controls.target), turned: camera.quaternion.clone(), zoom: camera.zoom }
 	});
 	for (const K of app.kernels) {
 		const { built, gBodies, gPick, w } = K;
@@ -21375,9 +21377,8 @@ function showTab(tab) {
 		applyPrefs();
 	}
 	cameraAnim = null;
-	const cam = tab.cam || { pos: VIEWS[app.openView].clone().normalize().multiplyScalar(260), target: vec3(), zoom: 1 };
-	camera.position.copy(cam.pos);
-	controls.target.copy(cam.target);
+	const cam = tab.cam || { target: vec3(), dist: 260, turned: upright(VIEWS[app.openView]), zoom: 1 };
+	placeCamera(cam.target, cam.dist, cam.turned);
 	camera.zoom = cam.zoom;
 	camera.updateProjectionMatrix();
 	controls.update();
@@ -21982,10 +21983,14 @@ function loop(t) {
 	if (cameraAnim) {
 		const k = Math.min(1, (t - cameraAnim.t0) / cameraAnim.dur),
 			ez = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
-		camera.position.lerpVectors(cameraAnim.p0, cameraAnim.p1, ez);
-		controls.target.lerpVectors(cameraAnim.q0, cameraAnim.q1, ez);
-		if (cameraAnim.z1 !== cameraAnim.z0) {
-			camera.zoom = cameraAnim.z0 + (cameraAnim.z1 - cameraAnim.z0) * ez;
+		const { from, to } = cameraAnim;
+		placeCamera(
+			from.target.clone().lerp(to.target, ez),
+			from.dist + (to.dist - from.dist) * ez,
+			from.turned.clone().slerp(to.turned, ez)
+		);
+		if (to.zoom !== from.zoom) {
+			camera.zoom = from.zoom + (to.zoom - from.zoom) * ez;
 			camera.updateProjectionMatrix();
 		}
 		if (k >= 1) cameraAnim = null;
@@ -22037,7 +22042,7 @@ function loop(t) {
 // Everything the phone layout does beyond its style sheet (#phone-css). Its listeners exist only while it is on,
 // so the normal layout runs without any of this. The rest of the program knows of it only by app.phone and
 // app.mouse.finger.
-// OrbitControls already turns one finger into orbit and two into pinch and pan. Added here: tools get the touched
+// One finger orbits (see turnView), and OrbitControls turns two into pinch and pan. Added here: tools get the touched
 // spot as their mouse (a screen has no hover), double-tap and long-press stand in for double-click and right-click,
 // and buttons for Esc, Enter, Del and Shift (Multi).
 const phone = { upright: phoneUpright(), width: document.documentElement.clientWidth, leave: null };
@@ -22238,8 +22243,7 @@ setTool('select');
 renderTree();
 fitAll(VIEWS[app.openView].clone());
 cameraAnim = null;
-camera.position.copy(VIEWS[app.openView].clone().normalize().multiplyScalar(260));
-controls.target.set(0, 0, 0);
+placeCamera(vec3(), 260, upright(VIEWS[app.openView]));
 $('loading').remove();
 $('mi-three').hidden = threeSrc.from === 'local'; // it is here already
 requestRender(); // draws the first frame, then the loop parks itself until input
